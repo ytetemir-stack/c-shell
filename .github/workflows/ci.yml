@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build (warnings are errors)
+        run: make CC=${{ matrix.cc }} CFLAGS="-std=c11 -Wall -Wextra -Wpedantic -Werror -O2"
+
+      - name: Non-interactive tests
+        run: make test
+
+      - name: Interactive tests (pty, signals, job control)
+        run: |
+          pip install pexpect
+          python3 tests/interactive_test.py ./cshell
+
+      - name: AddressSanitizer + UBSan
+        if: matrix.cc == 'gcc'
+        run: make asan

@@ -1,0 +1,150 @@
+# cshell: a Unix shell written in C
+
+A small POSIX-style shell built from scratch on top of raw system calls
+(`fork`, `execvp`, `waitpid`, `pipe`, `dup2`, `setpgid`, `tcsetpgrp`, `sigaction`).
+No readline, no external libraries: about 1,500 lines of C11.
+
+```
+t:~/c-shell$ ls src | grep -c '\.c'
+8
+t:~/c-shell$ sleep 30
+^C
+t:~/c-shell [130]$ sleep 100 &
+[1] 48211
+t:~/c-shell$ vim notes.txt          # Ctrl+Z
+[2]  Stopped                 vim notes.txt
+t:~/c-shell$ jobs
+[1]  Running                 sleep 100
+[2]  Stopped                 vim notes.txt
+t:~/c-shell$ fg %2
+```
+
+## Features
+
+| Area | What works |
+|---|---|
+| Commands | `PATH` lookup via `execvp`, exit codes `127` (not found) and `126` (not executable) |
+| Pipes | any length: `cat log | grep ERR | sort | uniq -c` |
+| Redirections | `<`, `>`, `>>`, `2>`, also on builtins (`pwd > file`) |
+| Lists | `;`, `&&`, `\|\|` with bash-style short-circuiting |
+| Background | `cmd &`, `[n] Done` notifications before the next prompt |
+| Job control | Ctrl+Z, `jobs`, `fg [%n]`, `bg [%n]` |
+| Signals | Ctrl+C kills the foreground job (every stage of a pipeline), never the shell; Ctrl+C at the prompt clears the line |
+| Quoting | `'single'`, `"double"`, `\` escapes |
+| Expansion | `$VAR`, `${VAR}`, `$?`, `~` |
+| Builtins | `cd [dir\|-]`, `pwd`, `exit [n]`, `export`, `unset`, `jobs`, `fg`, `bg`, `help` |
+| Modes | interactive REPL, `cshell script.sh`, `cshell -c 'cmd'`, commands on stdin |
+
+Not supported (on purpose, to keep the core readable): subshells `( )`,
+command substitution `$( )`, globbing `*`, here-docs, `if`/`while`.
+
+## Build and run
+
+```sh
+make            # builds ./cshell
+./cshell
+make test       # 55 non-interactive tests
+python3 tests/interactive_test.py ./cshell   # signals and job control through a real pty (pip install pexpect)
+make asan       # rebuild with AddressSanitizer + UBSan and run the tests
+```
+
+Requires Linux or macOS and a C11 compiler. CI builds with gcc and clang with `-Werror`.
+
+## Architecture
+
+```
+ input line
+     │
+     ▼
+ lexer.c    "ls -l | wc > out &"  →  WORD WORD PIPE WORD GT WORD AMP
+     │      (quotes removed, literal '$' marked)
+     ▼
+ parser.c   tokens → cmd_list → pipeline[] → command[]
+     │      (argv, <, >, >>, 2>, background flag, ; && || link)
+     ▼
+ expand.c   $VAR, ${VAR}, $? expanded just before running,
+     │      so `export X=1; echo $X` sees the new value
+     ▼
+ exec.c     fork / pipe / dup2 / execvp for every stage
+     │
+     ▼
+ jobs.c     process groups, waitpid, Stopped / Done bookkeeping
+```
+
+### How one pipeline runs: fork, exec, wait
+
+For `grep foo < in.txt | sort > out.txt`:
+
+```
+ shell (pgid S, owns the terminal)
+   │
+   ├─ pipe(fds)                         fds[0] read end, fds[1] write end
+   │
+   ├─ fork() ─► child 1 ── setpgid(0, 0)          becomes group leader P
+   │                       tcsetpgrp(tty, P)       job gets the terminal
+   │                       signals → SIG_DFL
+   │                       dup2(open("in.txt"), 0)
+   │                       dup2(fds[1], 1)
+   │                       execvp("grep", ...)
+   │
+   ├─ fork() ─► child 2 ── setpgid(0, P)           joins the same group
+   │                       dup2(fds[0], 0)
+   │                       dup2(open("out.txt"), 1)
+   │                       execvp("sort", ...)
+   │
+   ├─ close(fds[0]), close(fds[1])      otherwise sort never sees EOF
+   ├─ tcsetpgrp(tty, P)
+   ├─ waitpid(-1, &st, WUNTRACED)  ×2   until every stage exits or stops
+   └─ tcsetpgrp(tty, S), restore termios
+```
+
+Points worth noting:
+
+- **`setpgid` is called in both the parent and the child.** Whichever runs
+  first wins, so there is no window where a child is still in the shell's
+  group and could get the shell's signals.
+- **The parent closes every pipe end.** A forgotten write end keeps the
+  reader blocked forever; `seq 1 100000 | head -n 5` is in the tests for this.
+- **The exit status of a pipeline is the status of its last stage**, and a
+  process killed by a signal reports `128 + signo` (so Ctrl+C gives `130`).
+- **Builtins run inside the shell** when they are alone in the foreground,
+  because `cd` and `exit` must change the shell itself. Their redirections are
+  applied to the shell's own fds and restored with saved `dup` copies. Inside a
+  pipeline a builtin runs in a forked child like any other command.
+
+### Signals and the terminal
+
+The shell is the leader of its own process group. Every job gets a new
+process group, and a foreground job is made the terminal's foreground group
+with `tcsetpgrp`. The kernel sends Ctrl+C (`SIGINT`) and Ctrl+Z (`SIGTSTP`)
+to the terminal's foreground group, so they reach every process of the job
+and never the shell.
+
+| Signal | In the shell | In children |
+|---|---|---|
+| `SIGINT` | handler without `SA_RESTART`: interrupts `getline`, prompt is redrawn | default (terminate) |
+| `SIGTSTP`, `SIGTTIN`, `SIGTTOU`, `SIGQUIT` | ignored | default |
+
+When a job stops, `waitpid(..., WUNTRACED)` returns, the job is marked
+`Stopped`, and the shell takes the terminal back. `fg` hands the terminal to the
+job's group and sends `SIGCONT` to the whole group (`kill(-pgid, SIGCONT)`).
+Background jobs are collected with `waitpid(-1, ..., WNOHANG)` before each
+prompt, which also keeps zombies from piling up.
+
+## Project layout
+
+```
+src/
+  shell.h      shared types: tokens, commands, pipelines, jobs
+  main.c       REPL, -c and script modes, signal setup, prompt
+  lexer.c      tokenizer: operators, quotes, escapes, ~
+  parser.c     tokens → pipelines, syntax errors
+  expand.c     $VAR / ${VAR} / $? expansion at run time
+  exec.c       fork / pipe / dup2 / execvp, redirections
+  jobs.c       job table, waitpid, Stopped / Done reporting
+  builtins.c   cd, pwd, exit, export, unset, jobs, fg, bg, help
+  util.c       checked malloc / realloc / strdup
+tests/
+  run_tests.sh          55 cases: output and exit status for each feature
+  interactive_test.py   pty-driven tests for Ctrl+C, Ctrl+Z, fg, bg, &
+```

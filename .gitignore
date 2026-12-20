@@ -1,0 +1,3 @@
+build/
+cshell
+*.o

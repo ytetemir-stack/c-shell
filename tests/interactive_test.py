@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Drives cshell through a real pseudo-terminal to test job control and signals.
+
+Usage: python3 tests/interactive_test.py ./cshell   (needs: pip install pexpect)
+"""
+import os
+import sys
+import pexpect
+
+SH = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./cshell")
+PROMPT = r"\$ "
+failures = 0
+
+
+def step(name, fn):
+    global failures
+    try:
+        fn()
+        print(f"ok   {name}")
+    except (pexpect.TIMEOUT, pexpect.EOF, AssertionError) as e:
+        failures += 1
+        print(f"FAIL {name}: {type(e).__name__}")
+        print("     buffer:", repr(sh.before)[-300:])
+
+
+sh = pexpect.spawn(SH, env={**os.environ, "USER": "t", "TERM": "dumb"},
+                   encoding="utf-8", timeout=5)
+sh.expect(PROMPT)
+
+
+def ctrl_c_kills_foreground_job():
+    sh.sendline("sleep 30")
+    sh.expect(r"sleep 30")
+    import time; time.sleep(0.3)
+    sh.sendintr()                        # Ctrl+C goes to sleep's process group
+    sh.expect(r"\^C\r\n")                # newline after ^C, like bash
+    sh.expect(r"\[130\]")                # prompt shows status 128+SIGINT
+    sh.expect(PROMPT)
+    sh.sendline("echo alive")
+    sh.expect("alive")
+    sh.expect(PROMPT)
+
+
+def ctrl_c_at_prompt_redraws():
+    sh.send("half typed line")
+    sh.sendintr()
+    sh.expect(PROMPT)
+    sh.sendline("echo still here")
+    sh.expect("still here")
+    sh.expect(PROMPT)
+
+
+def ctrl_z_then_fg():
+    sh.sendline("sleep 1")
+    import time; time.sleep(0.3)
+    sh.sendcontrol("z")
+    sh.expect(r"\[1\]  Stopped\s+sleep 1")
+    sh.expect(PROMPT)
+    sh.sendline("jobs")
+    sh.expect(r"\[1\]  Stopped\s+sleep 1")
+    sh.expect(PROMPT)
+    sh.sendline("fg")
+    sh.expect(r"sleep 1\r\n")
+    sh.expect(PROMPT, timeout=5)        # job finished normally after resume
+    sh.sendline("echo $?")
+    sh.expect(r"\r\n0\r\n")
+    sh.expect(PROMPT)
+
+
+def ctrl_z_then_bg():
+    sh.sendline("sleep 0.8")
+    import time; time.sleep(0.3)
+    sh.sendcontrol("z")
+    sh.expect(r"Stopped")
+    sh.expect(PROMPT)
+    sh.sendline("bg")
+    sh.expect(r"\[1\]  sleep 0\.8 &")
+    sh.expect(PROMPT)
+    time.sleep(1.0)
+    sh.sendline("")
+    sh.expect(r"\[1\]  Done\s+sleep 0\.8")
+    sh.expect(PROMPT)
+
+
+def background_job_reported_done():
+    sh.sendline("sleep 0.3 &")
+    sh.expect(r"\[1\] \d+")
+    sh.expect(PROMPT)
+    import time; time.sleep(0.6)
+    sh.sendline("")
+    sh.expect(r"\[1\]  Done\s+sleep 0\.3")
+    sh.expect(PROMPT)
+
+
+def ctrl_c_kills_whole_pipeline():
+    sh.sendline("sleep 30 | sleep 30 | cat")
+    import time; time.sleep(0.3)
+    sh.sendintr()
+    sh.expect(PROMPT)
+    sh.sendline("jobs")
+    sh.expect(PROMPT)
+    assert "sleep" not in sh.before, sh.before
+
+
+def interactive_program_gets_terminal():
+    # cat reads from the terminal: works only if its process group owns the tty
+    sh.sendline("cat")
+    sh.sendline("ping-pong")
+    sh.expect("ping-pong\r\nping-pong")
+    sh.sendeof()
+    sh.expect(PROMPT)
+
+
+def ctrl_d_exits():
+    sh.sendeof()
+    sh.expect("exit")
+    sh.expect(pexpect.EOF)
+
+
+step("Ctrl+C kills foreground job, not the shell", ctrl_c_kills_foreground_job)
+step("Ctrl+C at prompt gives a fresh prompt", ctrl_c_at_prompt_redraws)
+step("Ctrl+Z stops a job, fg resumes it", ctrl_z_then_fg)
+step("Ctrl+Z then bg resumes in background", ctrl_z_then_bg)
+step("background job reported as Done", background_job_reported_done)
+step("Ctrl+C kills every stage of a pipeline", ctrl_c_kills_whole_pipeline)
+step("foreground job owns the terminal", interactive_program_gets_terminal)
+step("Ctrl+D exits", ctrl_d_exits)
+
+print("failed:", failures)
+sys.exit(1 if failures else 0)

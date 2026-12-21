@@ -4,43 +4,18 @@
  * Handles:
  *   - whitespace separation
  *   - operators: | || & && ; < > >> 2>
- *   - single quotes  '...'  (everything literal)
- *   - double quotes  "..."  ($VAR expands, \" \\ \$ escape)
- *   - backslash escapes outside quotes
- *   - '$' that must stay literal (inside '...' or escaped) is stored as
- *     LITERAL_DOLLAR; real $VAR expansion happens later, in expand.c,
- *     right before the command runs (so `export X=1; echo $X` works)
- *   - ~ at the start of a word -> $HOME
+ *   - finding where a word ends: quotes '...' "..." and backslashes can hide
+ *     spaces and operators
  *   - # comments at the start of a word
+ *
+ * Words are stored as typed. Quotes, variables and wildcards are processed in
+ * expand.c right before the command runs.
  */
 #include "shell.h"
 
-#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-typedef struct {
-    char *buf;
-    size_t len;
-    size_t cap;
-} sbuf;
-
-static void sb_putc(sbuf *b, char c)
-{
-    if (b->len + 2 > b->cap) {
-        b->cap = b->cap ? b->cap * 2 : 32;
-        b->buf = xrealloc(b->buf, b->cap);
-    }
-    b->buf[b->len++] = c;
-    b->buf[b->len] = '\0';
-}
-
-static void sb_puts(sbuf *b, const char *s)
-{
-    while (*s)
-        sb_putc(b, *s++);
-}
 
 static void push(token_list *tl, token_type type, char *text)
 {
@@ -65,6 +40,37 @@ void token_list_free(token_list *tl)
 static bool is_op_char(char c)
 {
     return c == '|' || c == '&' || c == ';' || c == '<' || c == '>';
+}
+
+static int unterminated(char quote)
+{
+    fprintf(stderr, "cshell: syntax error: unterminated %c\n", quote);
+    return -1;
+}
+
+/* Moves *pp past the word that starts there; -1 if a quote is not closed. */
+static int skip_word(const char **pp)
+{
+    const char *p = *pp;
+
+    while (*p && *p != ' ' && *p != '\t' && *p != '\n' && !is_op_char(*p)) {
+        if (*p == '\'') {
+            p = strchr(p + 1, '\'');
+            if (!p)
+                return unterminated('\'');
+        } else if (*p == '"') {
+            for (p++; *p && *p != '"'; p++)
+                if (*p == '\\' && p[1])
+                    p++;
+            if (!*p)
+                return unterminated('"');
+        } else if (*p == '\\' && p[1]) {
+            p++;
+        }
+        p++;
+    }
+    *pp = p;
+    return 0;
 }
 
 int lex(const char *line, token_list *out)
@@ -96,58 +102,14 @@ int lex(const char *line, token_list *out)
             continue;
         }
 
-        /* A word: read until whitespace or an operator outside quotes. */
-        sbuf word = {0};
-        sb_putc(&word, '\0');
-        word.len = 0;
-
-        if (*p == '~' && (p[1] == '/' || p[1] == '\0' || p[1] == ' ' || p[1] == '\t')) {
-            const char *home = getenv("HOME");
-            sb_puts(&word, home ? home : "~");
-            p++;
-        }
-
-        while (*p && *p != ' ' && *p != '\t' && *p != '\n' && !is_op_char(*p)) {
-            if (*p == '\'') {
-                p++;
-                while (*p && *p != '\'') {
-                    sb_putc(&word, *p == '$' ? LITERAL_DOLLAR : *p);
-                    p++;
-                }
-                if (*p != '\'') {
-                    fputs("cshell: syntax error: unterminated '\n", stderr);
-                    free(word.buf);
-                    return -1;
-                }
-                p++;
-            } else if (*p == '"') {
-                p++;
-                while (*p && *p != '"') {
-                    if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$')) {
-                        sb_putc(&word, p[1] == '$' ? LITERAL_DOLLAR : p[1]);
-                        p += 2;
-                    } else {
-                        sb_putc(&word, *p++);
-                    }
-                }
-                if (*p != '"') {
-                    fputs("cshell: syntax error: unterminated \"\n", stderr);
-                    free(word.buf);
-                    return -1;
-                }
-                p++;
-            } else if (*p == '\\') {
-                p++;
-                if (*p) {
-                    sb_putc(&word, *p == '$' ? LITERAL_DOLLAR : *p);
-                    p++;
-                }
-            } else {
-                sb_putc(&word, *p++);
-            }
-        }
-
-        push(out, TOK_WORD, word.buf);
+        const char *start = p;
+        if (skip_word(&p) < 0)
+            return -1;
+        size_t n = (size_t)(p - start);
+        char *word = xmalloc(n + 1);
+        memcpy(word, start, n);
+        word[n] = '\0';
+        push(out, TOK_WORD, word);
     }
     return 0;
 }

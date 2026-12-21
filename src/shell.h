@@ -6,6 +6,32 @@
 #include <sys/types.h>
 #include <termios.h>
 
+/* ---------- utils ---------- */
+
+void *xmalloc(size_t n);
+void *xrealloc(void *p, size_t n);
+char *xstrdup(const char *s);
+
+/* Growing string, always NUL-terminated once something was added. */
+typedef struct {
+    char *buf;
+    size_t len;
+    size_t cap;
+} sbuf;
+
+void sb_putc(sbuf *b, char c);
+void sb_puts(sbuf *b, const char *s);
+
+/* Growing NULL-terminated array of malloc'd strings. */
+typedef struct {
+    char **items;
+    size_t len;
+    size_t cap;
+} strvec;
+
+void sv_push(strvec *v, char *s); /* takes ownership of s */
+void sv_free(strvec *v);
+
 /* ---------- lexer ---------- */
 
 typedef enum {
@@ -23,7 +49,7 @@ typedef enum {
 
 typedef struct {
     token_type type;
-    char *text; /* only for TOK_WORD, already unquoted and expanded */
+    char *text; /* only for TOK_WORD: the source text, quotes included */
 } token;
 
 typedef struct {
@@ -39,7 +65,7 @@ void token_list_free(token_list *tl);
 /* ---------- parser ---------- */
 
 typedef struct {
-    char **argv;      /* NULL-terminated */
+    char **argv;      /* NULL-terminated, unexpanded (see expand.c) */
     size_t argc;
     char *in_file;    /* <  */
     char *out_file;   /* > or >> */
@@ -72,11 +98,19 @@ void cmd_list_free(cmd_list *cl);
 
 /* ---------- expansion ---------- */
 
-/* Marks a '$' that must not be expanded (came from '...' or \\$). */
-#define LITERAL_DOLLAR '\x01'
+/* Expands the words of a command. One word can give zero, one or many
+ * arguments. The command is not changed, so it can run again. */
+void expand_argv(const command *c, strvec *out);
+/* Expands a word to exactly one string (redirect targets); malloc'd. */
+char *expand_string(const char *word);
 
-char *expand_word(const char *s);     /* returns a new malloc'd string */
-void expand_command(command *c);      /* expands argv and redirect targets */
+/* ---------- globbing ---------- */
+
+bool glob_has_magic(const char *pat);           /* has an unescaped * ? or [ */
+bool glob_match(const char *pat, const char *s);
+char *glob_unescape(const char *pat);           /* removes backslashes; malloc'd */
+/* Appends the sorted matches to out; returns how many there were. */
+size_t glob_expand(const char *pat, strvec *out);
 
 /* ---------- jobs ---------- */
 
@@ -122,11 +156,5 @@ int run_builtin(char **argv);
 /* Set by the exit builtin. */
 extern bool g_should_exit;
 extern int  g_exit_code;
-
-/* ---------- utils ---------- */
-
-void *xmalloc(size_t n);
-void *xrealloc(void *p, size_t n);
-char *xstrdup(const char *s);
 
 #endif

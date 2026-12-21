@@ -45,6 +45,43 @@ check "escaped dollar"    '$HOME'         0  'echo \$HOME'
 check "dq escaped dollar" '$HOME'         0  'echo "\$HOME"'
 check "empty var"         "[]"            0  'echo "[$NOPE_UNSET]"'
 
+# --- field splitting ---
+check "split var"         "3"             0  "export V='a b  c'; printf '%s\\n' \$V | wc -l"
+check "quoted no split"   "a b  c"        0  "export V='a b  c'; echo \"\$V\""
+check "split joins"       $'xa\nby'       0  "export V='a b'; printf '%s\\n' x\${V}y"
+check "empty var no arg"  "0"             0  "sh -c 'echo \$#' sh \$NOPE_UNSET"
+check "empty quoted arg"  "2"             0  "sh -c 'echo \$#' sh \"\$NOPE_UNSET\" ''"
+check "export no split"   "a b"           0  "export V='a b'; export W=\$V; echo \"\$W\""
+check "empty command"     "0"             0  "false; \$NOPE_UNSET; echo \$?"
+
+# --- globbing ---
+mkdir -p g/sub1 g/sub2 g/.hid
+touch g/a.txt g/b.txt g/c.log g/.hidden 'g/with space.txt' 'g/st*r' g/sub1/x.c g/sub2/y.c g/-dash
+check "star"              "g/a.txt g/b.txt g/with space.txt" 0 "echo g/*.txt"
+check "star one arg each" "3"             0  "sh -c 'echo \$#' sh g/*.txt"
+check "star skips hidden" "8"             0  "sh -c 'echo \$#' sh g/*"
+check "dot star"          "g/.hid g/.hidden" 0 "echo g/.h*"
+check "question mark"     "g/a.txt g/b.txt"  0 "echo g/?.txt"
+check "set"               "g/a.txt g/c.log"  0 "echo g/[ac].*"
+check "range"             "g/a.txt g/b.txt"  0 "echo g/[a-b].*"
+check "negated set"       "g/c.log"       0  "echo g/[!ab].*"
+check "caret set"         "g/c.log"       0  "echo g/[^ab].*"
+check "glob in dir part"  "g/sub1/x.c g/sub2/y.c" 0 "echo g/*/*.c"
+check "trailing slash"    "g/sub1/ g/sub2/"  0 "echo g/*/"
+check "relative"          "a.txt b.txt"   0  "cd g; echo ?.txt"
+check "absolute"          "$TMP/g/c.log"  0  "echo $TMP/g/*.log"
+check "no match"          "g/*.zip"       0  "echo g/*.zip"
+check "quoted star"       "g/*.txt"       0  "echo 'g/*.txt'"
+check "dq star"           "g/*.txt"       0  'echo "g/*.txt"'
+check "escaped star"      "g/*.txt"       0  'echo g/\*.txt'
+check "part quoted"       'g/st*r'        0  "echo g/st'*'*"
+check "glob from var"     "g/a.txt g/b.txt"  0 "export P='g/?.txt'; echo \$P"
+check "var quoted glob"   "g/?.txt"       0  "export P='g/?.txt'; echo \"\$P\""
+check "unclosed bracket"  "g/[ab"         0  "echo g/[ab"
+check "backtracking"      "g/a.txt g/with space.txt"       0  "echo g/*a*.*t*t"
+check "glob in pipe"      "3"             0  "ls g/*.txt | wc -l"
+check "redirect no glob"  "hi"            0  "echo hi > 'q*'; cat 'q*'; rm 'q*'"
+
 # --- pipes ---
 check "pipe"              "3"             0  "printf 'a\nb\nc\n' | wc -l"
 check "long pipe"         "C"             0  "printf 'a\nb\nc\n' | tail -n 1 | tr a-z A-Z"

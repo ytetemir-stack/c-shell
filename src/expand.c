@@ -1,10 +1,19 @@
 /*
- * Variable expansion, done at execution time (not at lex time) so that
+ * Word expansion, done at execution time (not at lex time) so that
  *   export X=1; echo $X      and      false; echo $?
  * see the values set by earlier commands on the same line.
  *
- * Supports $NAME, ${NAME} and $?. A '$' the lexer marked as literal
- * (LITERAL_DOLLAR) is turned back into a plain '$'.
+ * The lexer keeps words exactly as they were typed. Here each word goes
+ * through, in one pass over the source text:
+ *   1. ~ at the start             -> $HOME
+ *   2. $NAME, ${NAME}, $?         -> value
+ *   3. field splitting            unquoted values are split at whitespace
+ *   4. quote removal              '...', "...", \x
+ *   5. pathname expansion         unquoted * ? [...] (glob.c)
+ *
+ * Between steps 4 and 5 a field is kept as a glob pattern, in which quoted
+ * special characters carry a backslash. So "*" stays a star, while a bare *
+ * or the value of $PATTERN can still match files.
  */
 #include "shell.h"
 
@@ -14,112 +23,158 @@
 #include <string.h>
 
 typedef struct {
-    char *buf;
-    size_t len;
-    size_t cap;
-} sbuf;
+    strvec *out;
+    sbuf field;      /* the current field, as a glob pattern */
+    bool in_field;   /* true once the field exists, even if it is empty ("") */
+    bool split;      /* do field splitting and globbing */
+} expander;
 
-static void sb_putc(sbuf *b, char c)
+static void put_quoted(expander *x, char c)
 {
-    if (b->len + 2 > b->cap) {
-        b->cap = b->cap ? b->cap * 2 : 32;
-        b->buf = xrealloc(b->buf, b->cap);
+    if (strchr("*?[]\\-!^", c))
+        sb_putc(&x->field, '\\');
+    sb_putc(&x->field, c);
+    x->in_field = true;
+}
+
+static void put_unquoted(expander *x, char c)
+{
+    sb_putc(&x->field, c);
+    x->in_field = true;
+}
+
+static void end_field(expander *x)
+{
+    if (!x->in_field)
+        return;
+    sb_puts(&x->field, ""); /* makes sure buf is allocated */
+    if (!x->split || !glob_has_magic(x->field.buf) ||
+        glob_expand(x->field.buf, x->out) == 0)
+        sv_push(x->out, glob_unescape(x->field.buf));
+    x->field.len = 0;
+    x->field.buf[0] = '\0';
+    x->in_field = false;
+}
+
+/* Adds the result of a $ expansion. */
+static void put_value(expander *x, const char *val, bool quoted)
+{
+    for (; *val; val++) {
+        if (quoted || !x->split || *val == '\\')
+            put_quoted(x, *val);
+        else if (*val == ' ' || *val == '\t' || *val == '\n')
+            end_field(x);
+        else
+            put_unquoted(x, *val);
     }
-    b->buf[b->len++] = c;
-    b->buf[b->len] = '\0';
 }
 
-static void sb_puts(sbuf *b, const char *s)
+/* Expands the $... reference at p (pointing at '$'); returns the text after it. */
+static const char *expand_dollar(expander *x, const char *p, bool quoted)
 {
-    while (*s)
-        sb_putc(b, *s++);
-}
-
-/* Expands a $... reference starting at *pp (pointing at '$'). */
-static void expand_var(const char **pp, sbuf *word)
-{
-    const char *p = *pp + 1;
-
-    if (*p == '?') {
+    if (p[1] == '?') {
         char num[16];
         snprintf(num, sizeof num, "%d", g_last_status);
-        sb_puts(word, num);
-        *pp = p + 1;
-        return;
+        put_value(x, num, quoted);
+        return p + 2;
     }
 
-    bool braces = false;
-    if (*p == '{') {
-        braces = true;
-        p++;
+    bool braces = p[1] == '{';
+    const char *start = p + 1 + braces;
+    const char *end = start;
+    while (isalnum((unsigned char)*end) || *end == '_')
+        end++;
+
+    if (end == start || (braces && *end != '}')) {
+        put_quoted(x, '$'); /* lone '$' is literal */
+        return p + 1;
     }
 
-    const char *start = p;
-    while (isalnum((unsigned char)*p) || *p == '_')
-        p++;
-    size_t n = (size_t)(p - start);
-
-    if (n == 0) {
-        /* Lone '$' is literal. */
-        sb_putc(word, '$');
-        *pp = *pp + 1;
-        return;
-    }
-    if (braces) {
-        if (*p != '}') {
-            sb_putc(word, '$');
-            *pp = *pp + 1;
-            return;
-        }
-        p++;
-    }
-
-    char name[256];
-    if (n >= sizeof name)
-        n = sizeof name - 1;
+    size_t n = (size_t)(end - start);
+    char *name = xmalloc(n + 1);
     memcpy(name, start, n);
     name[n] = '\0';
-
     const char *val = getenv(name);
     if (val)
-        sb_puts(word, val);
-    *pp = p;
+        put_value(x, val, quoted);
+    free(name);
+    return end + braces;
 }
 
-char *expand_word(const char *s)
+static const char *expand_double_quotes(expander *x, const char *p)
 {
-    sbuf out = {0};
-    sb_putc(&out, '\0');
-    out.len = 0;
-
-    const char *p = s;
-    while (*p) {
-        if (*p == LITERAL_DOLLAR) {
-            sb_putc(&out, '$');
-            p++;
+    x->in_field = true;
+    while (*p && *p != '"') {
+        if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$')) {
+            put_quoted(x, p[1]);
+            p += 2;
         } else if (*p == '$') {
-            expand_var(&p, &out);
+            p = expand_dollar(x, p, true);
         } else {
-            sb_putc(&out, *p++);
+            put_quoted(x, *p++);
         }
     }
-    return out.buf;
+    return *p ? p + 1 : p;
 }
 
-static void expand_in_place(char **slot)
+static void expand_word(expander *x, const char *p)
 {
-    if (!*slot)
-        return;
-    char *e = expand_word(*slot);
-    free(*slot);
-    *slot = e;
+    if (*p == '~' && (p[1] == '/' || p[1] == '\0')) {
+        const char *home = getenv("HOME");
+        put_value(x, home ? home : "~", true);
+        p++;
+    }
+    while (*p) {
+        if (*p == '\'') {
+            x->in_field = true;
+            for (p++; *p && *p != '\''; p++)
+                put_quoted(x, *p);
+            if (*p)
+                p++;
+        } else if (*p == '"') {
+            p = expand_double_quotes(x, p + 1);
+        } else if (*p == '\\') {
+            p++;
+            if (*p)
+                put_quoted(x, *p++);
+        } else if (*p == '$') {
+            p = expand_dollar(x, p, false);
+        } else {
+            put_unquoted(x, *p++);
+        }
+    }
+    end_field(x);
 }
 
-void expand_command(command *c)
+/* NAME=... : the arguments of `export` that must stay in one piece. */
+static bool is_assignment(const char *s)
 {
-    for (size_t i = 0; i < c->argc; i++)
-        expand_in_place(&c->argv[i]);
-    expand_in_place(&c->in_file);
-    expand_in_place(&c->out_file);
-    expand_in_place(&c->err_file);
+    size_t n = 0;
+    while (isalnum((unsigned char)s[n]) || s[n] == '_')
+        n++;
+    return n > 0 && s[n] == '=';
+}
+
+void expand_argv(const command *c, strvec *out)
+{
+    bool is_export = strcmp(c->argv[0], "export") == 0;
+
+    for (size_t i = 0; i < c->argc; i++) {
+        expander x = { .out = out };
+        x.split = !(is_export && is_assignment(c->argv[i]));
+        expand_word(&x, c->argv[i]);
+        free(x.field.buf);
+    }
+}
+
+char *expand_string(const char *word)
+{
+    strvec v = {0};
+    expander x = { .out = &v, .split = false };
+
+    expand_word(&x, word);
+    free(x.field.buf);
+    char *s = v.len ? v.items[0] : xstrdup("");
+    free(v.items); /* without splitting there is at most one field */
+    return s;
 }

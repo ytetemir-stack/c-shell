@@ -36,31 +36,31 @@ static int open_or_report(const char *path, int flags)
     return fd;
 }
 
+/* Expands the target, opens it and puts it in place of fd `to`. */
+static int redirect(const char *word, int flags, int to)
+{
+    char *path = expand_string(word);
+    int fd = open_or_report(path, flags);
+    free(path);
+    if (fd < 0)
+        return -1;
+    dup2(fd, to);
+    close(fd);
+    return 0;
+}
+
 /* Applies <, >, >>, 2> of one command to the current process. */
 static int apply_redirections(const command *c)
 {
-    if (c->in_file) {
-        int fd = open_or_report(c->in_file, O_RDONLY);
-        if (fd < 0)
-            return -1;
-        dup2(fd, STDIN_FILENO);
-        close(fd);
-    }
-    if (c->out_file) {
-        int flags = O_WRONLY | O_CREAT | (c->append ? O_APPEND : O_TRUNC);
-        int fd = open_or_report(c->out_file, flags);
-        if (fd < 0)
-            return -1;
-        dup2(fd, STDOUT_FILENO);
-        close(fd);
-    }
-    if (c->err_file) {
-        int fd = open_or_report(c->err_file, O_WRONLY | O_CREAT | O_TRUNC);
-        if (fd < 0)
-            return -1;
-        dup2(fd, STDERR_FILENO);
-        close(fd);
-    }
+    int out_flags = O_WRONLY | O_CREAT | (c->append ? O_APPEND : O_TRUNC);
+
+    if (c->in_file && redirect(c->in_file, O_RDONLY, STDIN_FILENO) < 0)
+        return -1;
+    if (c->out_file && redirect(c->out_file, out_flags, STDOUT_FILENO) < 0)
+        return -1;
+    if (c->err_file &&
+        redirect(c->err_file, O_WRONLY | O_CREAT | O_TRUNC, STDERR_FILENO) < 0)
+        return -1;
     return 0;
 }
 
@@ -76,8 +76,9 @@ static void reset_child_signals(void)
 }
 
 /* A builtin alone in the foreground runs inside the shell itself, so that
- * `cd` and `exit` affect the shell. Redirections are applied temporarily. */
-static int run_builtin_in_shell(const command *c)
+ * `cd` and `exit` affect the shell. Redirections are applied temporarily.
+ * An argv that expanded to nothing (`$UNSET`) only does its redirections. */
+static int run_builtin_in_shell(const command *c, char **argv)
 {
     int saved[3] = { dup(STDIN_FILENO), dup(STDOUT_FILENO), dup(STDERR_FILENO) };
     int status;
@@ -86,7 +87,7 @@ static int run_builtin_in_shell(const command *c)
     if (apply_redirections(c) < 0)
         status = 1;
     else
-        status = run_builtin(c->argv);
+        status = argv ? run_builtin(argv) : 0;
     fflush(stdout);
     fflush(stderr);
 
@@ -97,37 +98,41 @@ static int run_builtin_in_shell(const command *c)
     return status;
 }
 
-static void exec_child(const command *c)
+/* Runs one stage in a forked child. argv is NULL if it is not expanded yet. */
+static void exec_child(const command *c, char **argv)
 {
+    strvec words = {0};
+    if (!argv) {
+        expand_argv(c, &words);
+        argv = words.items;
+    }
     if (apply_redirections(c) < 0)
         _exit(1);
+    if (!argv)
+        _exit(0);
 
-    if (is_builtin(c->argv[0])) {
-        int st = run_builtin(c->argv);
+    if (is_builtin(argv[0])) {
+        int st = run_builtin(argv);
         fflush(stdout);
         _exit(st);
     }
 
-    execvp(c->argv[0], c->argv);
+    execvp(argv[0], argv);
 
     int err = errno;
     if (err == ENOENT)
-        fprintf(stderr, "cshell: %s: command not found\n", c->argv[0]);
+        fprintf(stderr, "cshell: %s: command not found\n", argv[0]);
     else
-        fprintf(stderr, "cshell: %s: %s\n", c->argv[0], strerror(err));
+        fprintf(stderr, "cshell: %s: %s\n", argv[0], strerror(err));
     _exit(err == ENOENT ? 127 : 126);
 }
 
-static int run_pipeline(pipeline *pl)
+/* Forks one child per stage. argv is the expanded command line when the
+ * pipeline is a single foreground command, otherwise NULL: then each child
+ * expands its own words. */
+static int run_forked(pipeline *pl, char **argv)
 {
     size_t n = pl->ncmds;
-
-    for (size_t i = 0; i < n; i++)
-        expand_command(&pl->cmds[i]);
-
-    if (n == 1 && !pl->background && is_builtin(pl->cmds[0].argv[0]))
-        return run_builtin_in_shell(&pl->cmds[0]);
-
     pid_t *pids = xmalloc(n * sizeof(pid_t));
     pid_t pgid = 0;
     int prev_read = -1;
@@ -180,7 +185,7 @@ static int run_pipeline(pipeline *pl)
                 close(fds[1]);
                 close(fds[0]);
             }
-            exec_child(&pl->cmds[i]);
+            exec_child(&pl->cmds[i], argv);
         }
 
         /* ---- parent ---- */
@@ -221,6 +226,26 @@ static int run_pipeline(pipeline *pl)
     if (g_interactive)
         tcsetpgrp(g_terminal_fd, pgid);
     return jobs_wait_foreground(j);
+}
+
+static int run_pipeline(pipeline *pl)
+{
+    if (pl->ncmds > 1 || pl->background)
+        return run_forked(pl, NULL);
+
+    /* A single foreground command: only its expanded name tells whether it
+     * is a builtin, so the shell expands it before deciding to fork. */
+    const command *c = &pl->cmds[0];
+    strvec words = {0};
+    expand_argv(c, &words);
+
+    int status;
+    if (words.len == 0 || is_builtin(words.items[0]))
+        status = run_builtin_in_shell(c, words.items);
+    else
+        status = run_forked(pl, words.items);
+    sv_free(&words);
+    return status;
 }
 
 int run_list(cmd_list *cl)

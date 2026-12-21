@@ -31,12 +31,13 @@ t:~/c-shell$ fg %2
 | Job control | Ctrl+Z, `jobs`, `fg [%n]`, `bg [%n]` |
 | Signals | Ctrl+C kills the foreground job (every stage of a pipeline), never the shell; Ctrl+C at the prompt clears the line |
 | Quoting | `'single'`, `"double"`, `\` escapes |
-| Expansion | `$VAR`, `${VAR}`, `$?`, `~` |
+| Expansion | `$VAR`, `${VAR}`, `$?`, `~`; unquoted values are split into words |
+| Globbing | `*`, `?`, `[abc]`, `[a-z]`, `[!abc]`, in any part of a path: `src/*/*.c` |
 | Builtins | `cd [dir\|-]`, `pwd`, `exit [n]`, `export`, `unset`, `jobs`, `fg`, `bg`, `help` |
 | Modes | interactive REPL, `cshell script.sh`, `cshell -c 'cmd'`, commands on stdin |
 
 Not supported (on purpose, to keep the core readable): subshells `( )`,
-command substitution `$( )`, globbing `*`, here-docs, `if`/`while`.
+command substitution `$( )`, here-docs, `if`/`while`.
 
 ## Build and run
 

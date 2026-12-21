@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <time.h>
 #include <unistd.h>
 
 static job **table;       /* slot i holds job i+1, or NULL */
@@ -182,25 +183,46 @@ void jobs_print(void)
     jobs_drop_done(); /* finished jobs are reported once, by `jobs` itself */
 }
 
+#define SIGINT_GRACE_MS 200
+
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
 int jobs_wait_foreground(job *j)
 {
     int id = j->id;
     /* Without job control a stopped child is simply waited for: whoever
      * stopped it (our parent shell) will also continue it. */
     int flags = g_interactive ? WUNTRACED : 0;
+    long long sigint_at = -1;
 
     while (j->state == JOB_RUNNING) {
         int st;
         pid_t pid = waitpid(-1, &st, flags);
+        if (pid < 0 && errno == EINTR) {
+            if (g_interrupted) { /* SIGINT from the sentinel */
+                g_interrupted = 0;
+                sigint_at = now_ms();
+            }
+            continue;
+        }
         if (pid < 0) {
-            if (errno == EINTR)
-                continue;
             /* ECHILD: nothing left to wait for. */
             j->state = JOB_DONE;
             break;
         }
         mark_status(pid, st);
     }
+
+    /* The job got the same Ctrl+C. If it goes on (an editor, a REPL), the
+     * signal was its own business. If it ends at once, either it quit because
+     * of the signal or it was already exiting: both mean "stop the loop". */
+    if (sigint_at >= 0 && now_ms() - sigint_at < SIGINT_GRACE_MS)
+        g_interrupted = 1;
 
     int code = j->status;
 

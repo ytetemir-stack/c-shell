@@ -146,9 +146,11 @@ Points worth noting:
 - **`fork` runs with `SIGINT` blocked.** A new child still has the shell's
   handler, and a Ctrl+C at that moment would vanish into the child's copy of a
   flag. The child resets its handlers, then unblocks the signal.
-- **Known limitation:** the terminal sends Ctrl+C to the job's group even when
-  the job has just exited and the shell has not called `tcsetpgrp` yet. That
-  signal is lost, so a loop of very short commands may need a second Ctrl+C.
+- **A sentinel process keeps the job's group alive in loops.** Between the exit
+  of a short job and the shell's `tcsetpgrp`, the terminal's foreground group is
+  empty and a Ctrl+C would go nowhere: about 1 in 8 was lost in
+  `while true; do true; done`. One extra process moves from job to job with
+  `setpgid` and passes the signal on to the shell (`sentinel.c`).
 
 ### Signals and the terminal
 
@@ -181,6 +183,7 @@ src/
   glob.c       wildcard matching and directory walk
   exec.c       fork / pipe / dup2 / execvp, redirections, if / while, $(cmd)
   jobs.c       job table, waitpid, Stopped / Done reporting
+  sentinel.c   keeps Ctrl+C from getting lost between jobs of a loop
   builtins.c   cd, pwd, exit, export, unset, jobs, fg, bg, break, ...
   util.c       checked malloc, growing strings and arrays
 tests/

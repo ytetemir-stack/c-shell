@@ -189,10 +189,20 @@ extern int  g_unwind;        /* how many of them must end now (break, continue) 
 extern bool g_continue;      /* the last of those goes on with its next iteration */
 
 int run_list(cmd_list *cl);
+/* fork() with SIGINT blocked in the child, see exec.c. */
+pid_t fork_child(void);
+void unblock_sigint(void);
 int run_source(const char *src); /* parse_source + run_list; 2 on a syntax error */
 /* Runs src in a child process and appends its stdout to out, without trailing
  * newlines. Returns the exit status of the child. */
 int capture_output(const char *src, sbuf *out);
+
+/* ---------- sentinel ---------- */
+
+/* Keeps a process in the group of the loop's current job, so that a Ctrl+C
+ * cannot hit an empty group. */
+void sentinel_join(pid_t pgid);
+void sentinel_stop(void);
 
 /* ---------- builtins ---------- */
 

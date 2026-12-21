@@ -178,17 +178,33 @@ def ctrl_c_ends_loops():
     for body in ("sleep 0.05", "pwd > /dev/null", "echo $(sleep 0.05) > /dev/null"):
         sh.sendline(f"while true; do {body}; done; echo NOT''REACHED")
         time.sleep(0.4)
-        # The signal is lost if it comes when the job has just exited and the
-        # shell has not taken the terminal back yet (see README), so a loop of
-        # very short commands can need more than one Ctrl+C.
-        for _ in range(10):
-            sh.sendintr()
-            if sh.expect([r"\[130\]", pexpect.TIMEOUT], timeout=0.5) == 0:
-                break
-        else:
-            raise AssertionError("the loop survived 10 x Ctrl+C")
+        sh.sendintr()
+        sh.expect(r"\[130\]")
         assert "NOTREACHED" not in sh.before, sh.before
         sh.expect(PROMPT)
+
+
+def ctrl_c_is_never_lost():
+    # hits all moments of a job's life, also when it has just exited
+    import time
+    for i in range(40):
+        sh.sendline("while true; do true; done")
+        time.sleep(0.03 + i * 0.0007)
+        sh.sendintr()
+        sh.expect(r"\[130\]", timeout=2)
+        sh.expect(PROMPT)
+
+
+def job_can_handle_ctrl_c_in_loop():
+    import time
+    sh.sendline("while true; do sh -c 'trap \"echo cau\"ght INT; sleep 0.5; sleep 0.6; echo j\"\"ob end'; "
+                "echo next; break; done")
+    time.sleep(0.2)
+    sh.sendintr()
+    sh.expect("caught")
+    sh.expect("job end")
+    sh.expect("next")
+    sh.expect(PROMPT)
 
 
 def ctrl_z_leaves_loop():
@@ -231,6 +247,8 @@ step("Ctrl+C aborts a command substitution", ctrl_c_in_substitution)
 step("Ctrl+Z, fg and Ctrl+C work on a whole subshell", subshell_is_one_job)
 step("unfinished commands continue on the next line", continuation_prompt)
 step("Ctrl+C ends a loop", ctrl_c_ends_loops)
+step("Ctrl+C is never lost between short jobs", ctrl_c_is_never_lost)
+step("a job in a loop can handle Ctrl+C itself", job_can_handle_ctrl_c_in_loop)
 step("Ctrl+Z in a loop stops the job and leaves the loop", ctrl_z_leaves_loop)
 step("job control works in a loop with redirected stdin", loop_with_redirected_stdin)
 step("Ctrl+D exits", ctrl_d_exits)

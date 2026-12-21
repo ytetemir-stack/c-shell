@@ -74,6 +74,14 @@ static int apply_redirections(const command *c)
     return 0;
 }
 
+void unblock_sigint(void)
+{
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+}
+
 static void reset_child_signals(void)
 {
     signal(SIGINT,  SIG_DFL);
@@ -85,11 +93,7 @@ static void reset_child_signals(void)
     }
     signal(SIGCHLD, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
-
-    sigset_t sigint; /* blocked by fork_child() */
-    sigemptyset(&sigint);
-    sigaddset(&sigint, SIGINT);
-    sigprocmask(SIG_UNBLOCK, &sigint, NULL);
+    unblock_sigint(); /* blocked by fork_child() */
 }
 
 static int run_if(command *c)
@@ -125,7 +129,8 @@ static int run_while(command *c)
         if (stopping())
             break;
     }
-    g_loop_depth--;
+    if (--g_loop_depth == 0)
+        sentinel_stop();
     return status;
 }
 
@@ -144,7 +149,7 @@ static int run_compound(command *c)
  * be lost. The child must call reset_child_signals(), which unblocks it: a
  * pending Ctrl+C then kills the child as it should.
  */
-static pid_t fork_child(void)
+pid_t fork_child(void)
 {
     sigset_t block, old;
     sigemptyset(&block);
@@ -316,8 +321,11 @@ static int run_forked(pipeline *pl, char **argv)
         /* ---- parent ---- */
         if (pgid == 0)
             pgid = pid;
-        if (g_interactive)
+        if (g_interactive) {
             setpgid(pid, pgid); /* same call as in the child: avoids a race */
+            if (i == 0 && g_loop_depth > 0 && !pl->background)
+                sentinel_join(pgid);
+        }
         pids[i] = pid;
 
         if (prev_read >= 0)

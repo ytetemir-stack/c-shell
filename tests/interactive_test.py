@@ -229,6 +229,17 @@ def loop_with_redirected_stdin():
     sh.expect(PROMPT)
 
 
+def bad_arithmetic_drops_the_line():
+    sh.sendline("X=$((1 / 0)); echo NOT''REACHED")
+    sh.expect("division by zero")
+    sh.expect(r"\[1\]")
+    assert "NOTREACHED" not in sh.before, sh.before
+    sh.expect(PROMPT)
+    sh.sendline("for I in 1 2; do echo i$((I * 10)); done")
+    sh.expect("i10\r\ni20")
+    sh.expect(PROMPT)
+
+
 def ctrl_d_exits():
     sh.sendeof()
     sh.expect("exit")
@@ -251,6 +262,7 @@ step("Ctrl+C is never lost between short jobs", ctrl_c_is_never_lost)
 step("a job in a loop can handle Ctrl+C itself", job_can_handle_ctrl_c_in_loop)
 step("Ctrl+Z in a loop stops the job and leaves the loop", ctrl_z_leaves_loop)
 step("job control works in a loop with redirected stdin", loop_with_redirected_stdin)
+step("an arithmetic error drops the line, not the shell", bad_arithmetic_drops_the_line)
 step("Ctrl+D exits", ctrl_d_exits)
 
 print("failed:", failures)

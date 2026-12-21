@@ -2,11 +2,11 @@
 
 A small POSIX-style shell built from scratch on top of raw system calls
 (`fork`, `execvp`, `waitpid`, `pipe`, `dup2`, `setpgid`, `tcsetpgrp`, `sigaction`).
-No readline, no external libraries: about 2,300 lines of C11.
+No readline, no external libraries: about 3,000 lines of C11.
 
 ```
 t:~/c-shell$ ls src/*.c | wc -l
-9
+12
 t:~/c-shell$ sleep 30
 ^C
 t:~/c-shell [130]$ sleep 100 &
@@ -29,7 +29,7 @@ t:~/c-shell$ fg %2
 | Lists | `;`, `&&`, `\|\|` with bash-style short-circuiting |
 | Subshells | `(cd /tmp; ls) \| wc -l`, with their own directory, variables and redirections |
 | Conditions | `if` / `elif` / `else` / `fi` |
-| Loops | `while` / `do` / `done`, `break [n]`, `continue [n]` |
+| Loops | `while` / `do` / `done`, `for X in words`, `break [n]`, `continue [n]` |
 | Several lines | an open quote, `if`, `while`, `(` or a trailing `&&` continues on the next line (`> ` prompt) |
 | Background | `cmd &`, `[n] Done` notifications before the next prompt |
 | Job control | Ctrl+Z, `jobs`, `fg [%n]`, `bg [%n]` |
@@ -46,16 +46,17 @@ t:~/c-shell$ fg %2
 A script that uses most of this:
 
 ```sh
-export N=0
-while [ $N -lt 5 ]; do
-    export N=$(expr $N + 1)
-    if [ $N -eq 2 ]; then continue; fi
-    echo "$N: $(ls src/*.c | head -n $N | tail -n 1)"
-done
-(cd src; wc -l *.[ch]) | tail -n 1
+N=0
+for F in src/*.c; do
+    LINES=$(grep -c . "$F")
+    if [ $LINES -lt 100 ]; then continue; fi
+    N=$((N + 1))
+    echo "$N. $(basename "$F" .c): $LINES"
+done | sort -n | tail -n 3
+(cd src; cat *.[ch]) | wc -l
 ```
 
-Not supported (on purpose, to keep the core readable): here-docs, `for`, `case`,
+Not supported (on purpose, to keep the core readable): here-docs, `case`,
 functions, `++` in arithmetic, backquotes, `$IFS`.
 
 ## Build and run
@@ -63,7 +64,7 @@ functions, `++` in arithmetic, backquotes, `$IFS`.
 ```sh
 make            # builds ./cshell
 ./cshell
-make test       # 184 non-interactive tests
+make test       # 258 non-interactive tests
 python3 tests/interactive_test.py ./cshell   # signals and job control through a real pty (pip install pexpect)
 make asan       # rebuild with AddressSanitizer + UBSan and run the tests
 ```
@@ -80,13 +81,13 @@ Requires Linux or macOS and a C11 compiler. CI builds with gcc and clang with `-
      │      (words keep their quotes; or: "need more lines")
      ▼
  parser.c   recursive descent: tokens → tree
-     │      list → pipeline[] → command[]; a subshell, `if` or `while`
-     │      is a command that contains lists
+     │      list → pipeline[] → command[]; a subshell, `if`, `while` or
+     │      `for` is a command that contains lists
      ▼
  exec.c     walks the tree; fork / pipe / dup2 / execvp for every stage
      │  ▲
-     │  └── expand.c   just before a command runs: ~, $VAR, $(cmd), splitting,
-     │          │      quote removal
+     │  └── expand.c   just before a command runs: ~, $VAR, $(cmd), $((1+2)),
+     │          │      splitting, quote removal
      │          └────  glob.c   * ? [a-z] matched against directory entries
      ▼
  jobs.c     process groups, waitpid, Stopped / Done bookkeeping
@@ -138,7 +139,7 @@ Points worth noting:
   that runs the stage, so `echo $(sleep 5) &` does not block the prompt.
 - **Words are expanded each time a command runs**, never in the tree itself, so
   `$N` in a loop body gets its new value on every iteration.
-- **`if` and `while` run inside the shell**, so `cd` and `export` in a body
+- **`if`, `while` and `for` run inside the shell**, so `cd` and `export` in a body
   persist. `( )`, and any stage of a pipeline, runs in a forked copy of the shell
   with job control switched off: everything it starts stays in one process group
   and Ctrl+Z / `fg` act on all of it at once.
@@ -185,12 +186,12 @@ src/
   arith.c      $(( )): precedence climbing parser and evaluator
   vars.c       shell variables and the environment
   glob.c       wildcard matching and directory walk
-  exec.c       fork / pipe / dup2 / execvp, redirections, if / while, $(cmd)
+  exec.c       fork / pipe / dup2 / execvp, redirections, if / while / for, $(cmd)
   jobs.c       job table, waitpid, Stopped / Done reporting
   sentinel.c   keeps Ctrl+C from getting lost between jobs of a loop
   builtins.c   cd, pwd, exit, export, unset, jobs, fg, bg, break, ...
   util.c       checked malloc, growing strings and arrays
 tests/
-  run_tests.sh          184 cases: output and exit status for each feature
+  run_tests.sh          258 cases: output and exit status for each feature
   interactive_test.py   pty-driven tests for Ctrl+C, Ctrl+Z, fg, bg, &, loops
 ```

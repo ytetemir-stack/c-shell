@@ -148,6 +148,7 @@ static int run_stream(FILE *in)
             continue;
         }
 
+        g_drop_line = false;
         g_last_status = run_list(&cl);
         cmd_list_free(&cl);
         if (g_interactive && g_interrupted) {

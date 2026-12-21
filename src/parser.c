@@ -5,12 +5,13 @@
  *   list      := pipeline ( (';' | '&' | NEWLINE | '&&' | '||') pipeline )*
  *                [ ';' | '&' | NEWLINE ]
  *   pipeline  := command ( '|' command )*
- *   command   := simple | ( subshell | if | while ) redirect*
+ *   command   := simple | ( subshell | if | while | for ) redirect*
  *   simple    := ( WORD | redirect )+
  *   subshell  := '(' list ')'
  *   if        := 'if' list 'then' list ( 'elif' list 'then' list )*
  *                [ 'else' list ] 'fi'
  *   while     := 'while' list 'do' list 'done'
+ *   for       := 'for' NAME 'in' WORD* ( ';' | NEWLINE ) 'do' list 'done'
  *   redirect  := ( '<' | '>' | '>>' | '2>' ) WORD
  *
  * `if`, `then`, `done` etc. are ordinary words for the lexer. They are special
@@ -98,6 +99,7 @@ static void command_free(command *c)
     for (size_t i = 0; i < c->argc; i++)
         free(c->argv[i]);
     free(c->argv);
+    free(c->var);
     free(c->in_file);
     free(c->out_file);
     free(c->err_file);
@@ -229,6 +231,48 @@ static src_status parse_while(parser *ps, command *c)
     return st != SRC_OK ? st : parse_block(ps, &c->body, "done");
 }
 
+/* Consumes the word w, which can be on a later line. */
+static src_status expect_word(parser *ps, const char *w)
+{
+    skip_newlines(ps);
+    if (at_end(ps))
+        return incomplete(w);
+    if (!at_word(ps, w))
+        return syntax_error(ps);
+    ps->i++;
+    return SRC_OK;
+}
+
+static src_status parse_for(parser *ps, command *c)
+{
+    src_status st;
+
+    c->kind = CMD_FOR;
+    ps->i++;
+    if (!at(ps, TOK_WORD))
+        return syntax_error(ps);
+    const char *name = ps->tl->items[ps->i].text;
+    size_t n = var_name_len(name);
+    if (n == 0 || name[n] != '\0')
+        return syntax_error(ps);
+    c->var = xstrdup(name);
+    ps->i++;
+
+    if ((st = expect_word(ps, "in")) != SRC_OK)
+        return st;
+    while (at(ps, TOK_WORD))
+        argv_push(c, ps->tl->items[ps->i++].text);
+    if (at_end(ps))
+        return incomplete("do");
+    if (!at(ps, TOK_SEMI) && !at(ps, TOK_NEWLINE))
+        return syntax_error(ps);
+    ps->i++;
+
+    if ((st = expect_word(ps, "do")) != SRC_OK)
+        return st;
+    return parse_block(ps, &c->body, "done");
+}
+
 static src_status parse_subshell(parser *ps, command *c)
 {
     c->kind = CMD_SUBSHELL;
@@ -254,6 +298,8 @@ static src_status parse_command(parser *ps, command *c)
         st = parse_if(ps, c);
     else if (at_word(ps, "while"))
         st = parse_while(ps, c);
+    else if (at_word(ps, "for"))
+        st = parse_for(ps, c);
     else if (at_list_end(ps))
         return syntax_error(ps); /* "ls | done" */
     else

@@ -28,14 +28,16 @@ int   g_terminal_fd = STDIN_FILENO;
 pid_t g_shell_pgid  = 0;
 struct termios g_shell_tmodes;
 volatile sig_atomic_t g_interrupted = 0;
+bool  g_drop_line  = false;
 int   g_loop_depth = 0;
 int   g_unwind     = 0;
 bool  g_continue   = false;
 
-/* True when lists and loops must stop: exit, Ctrl+C, break or continue. */
+/* True when lists and loops must stop: exit, Ctrl+C, a bad expansion, break or
+ * continue. */
 static bool stopping(void)
 {
-    return g_should_exit || g_interrupted || g_unwind > 0;
+    return g_should_exit || g_interrupted || g_drop_line || g_unwind > 0;
 }
 
 static int open_or_report(const char *path, int flags)
@@ -158,6 +160,25 @@ static int run_if(command *c)
     return c->else_body.len ? run_list(&c->else_body) : 0;
 }
 
+/* Called after each iteration: must the current loop end? Handles break,
+ * continue, exit and Ctrl+C. */
+static bool loop_ends(void)
+{
+    if (g_unwind > 0) {
+        g_unwind--;
+        if (g_unwind > 0 || !g_continue)
+            return true;
+        g_continue = false;
+    }
+    return stopping();
+}
+
+static void leave_loop(void)
+{
+    if (--g_loop_depth == 0)
+        sentinel_stop();
+}
+
 static int run_while(command *c)
 {
     int status = 0;
@@ -171,18 +192,32 @@ static int run_while(command *c)
             st = run_list(&c->body);
         }
         status = st;
-
-        if (g_unwind > 0) {
-            g_unwind--;
-            if (g_unwind > 0 || !g_continue)
-                break;
-            g_continue = false;
-        }
-        if (stopping())
+        if (loop_ends())
             break;
     }
-    if (--g_loop_depth == 0)
-        sentinel_stop();
+    leave_loop();
+    return status;
+}
+
+static int run_for(command *c)
+{
+    strvec words = {0};
+    int status = 0;
+
+    expand_argv(c, &words);
+    if (expansion_failed()) {
+        sv_free(&words);
+        return 1;
+    }
+    g_loop_depth++;
+    for (size_t i = 0; i < words.len && !stopping(); i++) {
+        var_set(c->var, words.items[i]);
+        status = run_list(&c->body);
+        if (loop_ends())
+            break;
+    }
+    leave_loop();
+    sv_free(&words);
     return status;
 }
 
@@ -191,6 +226,7 @@ static int run_compound(command *c)
     switch (c->kind) {
     case CMD_IF:    return run_if(c);
     case CMD_WHILE: return run_while(c);
+    case CMD_FOR:   return run_for(c);
     default:        return run_list(&c->body); /* subshell, already forked */
     }
 }
@@ -219,7 +255,7 @@ pid_t fork_child(void)
 
 /*
  * Runs a command inside the shell itself: a builtin alone in the foreground, so
- * that `cd` and `exit` affect the shell, or a foreground `if` / `while`.
+ * that `cd` and `exit` affect the shell, or a foreground `if`, `while` or `for`.
  * Redirections are applied to the shell's own fds and undone afterwards.
  *
  * An argv that expanded to nothing only does its assignments and redirections
@@ -261,8 +297,8 @@ static int run_in_shell(command *c, char **argv, int empty_status)
     return status;
 }
 
-/* Runs ( list ), or an `if` / `while` that is part of a pipeline or in the
- * background. The child is already a copy of the shell, so it just runs the
+/* Runs ( list ), or an `if`, `while` or `for` that is part of a pipeline or in
+ * the background. The child is already a copy of the shell, so it just runs the
  * lists. Its cd, export and exit cannot affect the parent. */
 static void exec_compound(command *c)
 {

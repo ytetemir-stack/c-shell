@@ -38,6 +38,12 @@ bool expansion_failed(void)
 {
     bool was = failed;
     failed = false;
+    if (was && g_interactive) {
+        g_drop_line = true;
+    } else if (was) {
+        g_should_exit = true;
+        g_exit_code = 1;
+    }
     return was;
 }
 
@@ -226,7 +232,7 @@ static void expand_word(expander *x, const char *p)
 int expand_argv(const command *c, strvec *out)
 {
     int status = 0;
-    bool is_export = c->nassign < c->argc && strcmp(c->argv[c->nassign], "export") == 0;
+    bool is_export = c->kind == CMD_SIMPLE && c->nassign < c->argc && strcmp(c->argv[c->nassign], "export") == 0;
 
     for (size_t i = c->nassign; i < c->argc; i++) {
         expander x = { .out = out, .status = status };

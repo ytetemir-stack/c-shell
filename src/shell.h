@@ -93,12 +93,14 @@ typedef enum {
     CMD_SUBSHELL,  /* ( body ) */
     CMD_IF,        /* if cond; then body; else else_body; fi */
     CMD_WHILE,     /* while cond; do body; done */
+    CMD_FOR,       /* for var in argv; do body; done */
 } command_kind;
 
 typedef struct {
     command_kind kind;
     char **argv;      /* NULL-terminated, unexpanded (see expand.c) */
     size_t argc;
+    char *var;        /* the variable of `for` */
     size_t nassign;   /* how many words at the start are NAME=value */
     cmd_list cond;
     cmd_list body;
@@ -149,7 +151,8 @@ int expand_argv(const command *c, strvec *out);
 char *expand_string(const char *word, int *status);
 
 /* True if an expansion failed since the last call (bad $(( )), message already
- * printed). The command must not run then. */
+ * printed). The command must not run then, and neither must the commands after
+ * it, which may rely on it: a script ends, the prompt drops the line. */
 bool expansion_failed(void);
 
 /* ---------- arithmetic ---------- */
@@ -203,6 +206,7 @@ extern struct termios g_shell_tmodes;
  * when the shell owns the terminal, and when a foreground job dies of SIGINT. */
 extern volatile sig_atomic_t g_interrupted;
 
+extern bool g_drop_line;     /* an error: skip the rest of the interactive line */
 extern int  g_loop_depth;    /* how many loops are running in this process */
 extern int  g_unwind;        /* how many of them must end now (break, continue) */
 extern bool g_continue;      /* the last of those goes on with its next iteration */

@@ -276,6 +276,7 @@ static int b_help(char **argv)
     for (size_t i = 0; i < NBUILTINS; i++)
         printf("  %s\n", BUILTINS[i].usage);
     puts("\nSyntax: NAME=value  |  cmd args  |  < > >> 2>  &  ;  &&  ||  ( )  'quotes' \"$VAR\"  $?  $(cmd)  $((1+2))  ~  * ? [a-z]");
-    puts("        if ...; then ...; elif ...; else ...; fi  |  while ...; do ...; done");
+    puts("        if ...; then ...; elif ...; else ...; fi  |  while ...; do ...; done\n"
+         "        for NAME in words; do ...; done");
     return 0;
 }

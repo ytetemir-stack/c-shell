@@ -154,7 +154,7 @@ check "arith dq"          "x 3 y"         0  'echo "x $((1+2)) y"'
 check "arith no glob"     "6"             0  'echo $((2*3))'
 check "arith wraps"       "-9223372036854775808" 0 'echo $((9223372036854775807 + 1))'
 check "arith min / -1"    "-9223372036854775808" 0 'M=$((1 << 63)); echo $((M / -1))'
-check "arith div zero"    "1"             0  'echo no $((1 / 0)); echo $?'
+check "arith div zero"    ""              1  'echo no $((1 / 0)); echo no'
 check "arith error"       ""              1  'X=$((1 +))'
 check "arith bad text"    ""              1  'echo $((1 2))'
 check "arith bad prefix"  ""              1  'X=$((1 +)) echo no'
@@ -263,6 +263,28 @@ check "while in subst"    "[x]"           0  'echo [$(while true; do echo x; bre
 check "re-expanded"       $'0\n1'         0  'export I=0; while [ $I -lt 2 ]; do echo $I; export I=$(expr $I + 1); done'
 check "many bg jobs"      "ok"            0  'export I=0; while [ $I -lt 150 ]; do true & export I=$(expr $I + 1); done; sh -c "exit 0" && echo ok'
 
+# --- for ---
+check "for"               $'a\nb'         0  'for X in a b; do echo $X; done'
+check "for empty"         "0"             0  'false; for X in; do echo no; done; echo $?'
+check "for glob"          $'g/a.txt\ng/b.txt' 0 'for F in g/?.txt; do echo $F; done'
+check "for subst"         "1-2-3-"        0  'for X in $(seq 1 3); do printf %s- $X; done'
+check "for quoted"        "[a b]"         0  'for X in "a b"; do echo "[$X]"; done'
+check "for keeps var"     "b"             0  'for X in a b; do true; done; echo $X'
+check "for break"         "a"             0  'for X in a b c; do if [ $X = b ]; then break; fi; echo $X; done'
+check "for continue"      $'a\nc'         0  'for X in a b c; do if [ $X = b ]; then continue; fi; echo $X; done'
+check "for nested"        "1x 1y 2x 2y "  0  'for A in 1 2; do for B in x y; do printf "$A$B "; done; done'
+check "for continue 2"    "1x 2x "        0  'for A in 1 2; do for B in x y; do printf "$A$B "; continue 2; done; done'
+check "for status"        ""              1  'for X in a; do false; done'
+check "for list is fixed" "a b "          0  'X=1; for X in a b; do printf "$X "; done'
+check "for in pipe"       "2"             0  'for X in a b; do echo $X; done | wc -l'
+check "for redirect"      $'a\nb'         0  'for X in a b; do echo $X; done > fo; cat fo'
+check "for multiline"     $'a\nb'         0  $'for X in a b\ndo\n  echo $X\ndone'
+check "for keyword args"  "do done"       0  'for X in do done; do printf "$X "; done | sed "s/ $//"'
+check "for as argument"   "for in"        0  'echo for in'
+check "for assign word"   "A=1"           0  'for X in A=1; do echo $X; done'
+check "for bad arith"     ""              1  'for X in $((1 +)); do echo no; done; echo no'
+check "error in subshell" "1"             0  '(X=$((1 / 0)); echo no); echo $?'
+
 # --- commands over several lines ---
 check "newline separates" $'a\nb'         0  $'echo a\necho b'
 check "comment line"      $'a\nb'         0  $'echo a # it\'s fine\necho b'
@@ -301,6 +323,10 @@ check "empty then"        ""              2  "if true; then fi"
 check "stray fi"          ""              2  "echo a; fi"
 check "stray done"        ""              2  "done"
 check "while no done"     ""              2  "while true; do echo a"
+check "for bad name"      ""              2  "for 1x in a; do true; done"
+check "for without in"    ""              2  "for X; do true; done"
+check "for no do"         ""              2  "for X in a; echo b; done"
+check "for no done"       ""              2  "for X in a; do echo b"
 check "wrong closer"      ""              2  "while true; do echo a; fi"
 check "word after fi"     ""              2  "if true; then echo a; fi b"
 printf 'if true; do\necho dangerous\nfi\n' > broken.sh

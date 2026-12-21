@@ -37,8 +37,8 @@ static const builtin BUILTINS[] = {
     { "cd",     b_cd,     "cd [dir | -]        change directory (default: $HOME)" },
     { "pwd",    b_pwd,    "pwd                 print working directory" },
     { "exit",   b_exit,   "exit [code]         leave the shell" },
-    { "export", b_export, "export NAME=VALUE   set an environment variable" },
-    { "unset",  b_unset,  "unset NAME          remove an environment variable" },
+    { "export", b_export, "export NAME[=VALUE] pass a variable on to commands" },
+    { "unset",  b_unset,  "unset NAME          remove a variable" },
     { "jobs",   b_jobs,   "jobs                list background and stopped jobs" },
     { "fg",     b_fg,     "fg [%n]             bring a job to the foreground" },
     { "bg",     b_bg,     "bg [%n]             resume a stopped job in the background" },
@@ -75,13 +75,13 @@ static int b_cd(char **argv)
         return 1;
     }
     if (!dir) {
-        dir = getenv("HOME");
+        dir = var_get("HOME");
         if (!dir) {
             fputs("cshell: cd: HOME not set\n", stderr);
             return 1;
         }
     } else if (strcmp(dir, "-") == 0) {
-        dir = getenv("OLDPWD");
+        dir = var_get("OLDPWD");
         if (!dir) {
             fputs("cshell: cd: OLDPWD not set\n", stderr);
             return 1;
@@ -100,12 +100,12 @@ static int b_cd(char **argv)
 
     char now[PATH_MAX];
     if (getcwd(now, sizeof now)) {
-        setenv("PWD", now, 1);
+        var_export("PWD", now);
         if (print)
             printf("%s\n", now);
     }
     if (old[0])
-        setenv("OLDPWD", old, 1);
+        var_export("OLDPWD", old);
     return 0;
 }
 
@@ -149,18 +149,18 @@ static int b_export(char **argv)
     }
     int rc = 0;
     for (int i = 1; argv[i]; i++) {
-        char *eq = strchr(argv[i], '=');
-        if (!eq || eq == argv[i]) {
-            fprintf(stderr, "cshell: export: `%s': expected NAME=VALUE\n", argv[i]);
+        size_t n = var_name_len(argv[i]);
+        char *eq = argv[i] + n;
+        if (n == 0 || (*eq != '=' && *eq != '\0')) {
+            fprintf(stderr, "cshell: export: `%s': not a valid name\n", argv[i]);
             rc = 1;
-            continue;
+        } else if (*eq == '=') {
+            *eq = '\0';
+            var_export(argv[i], eq + 1);
+            *eq = '=';
+        } else {
+            var_export(argv[i], NULL);
         }
-        *eq = '\0';
-        if (setenv(argv[i], eq + 1, 1) < 0) {
-            fprintf(stderr, "cshell: export: %s: %s\n", argv[i], strerror(errno));
-            rc = 1;
-        }
-        *eq = '=';
     }
     return rc;
 }
@@ -168,7 +168,7 @@ static int b_export(char **argv)
 static int b_unset(char **argv)
 {
     for (int i = 1; argv[i]; i++)
-        unsetenv(argv[i]);
+        var_unset(argv[i]);
     return 0;
 }
 
@@ -275,7 +275,7 @@ static int b_help(char **argv)
     puts("Builtins:");
     for (size_t i = 0; i < NBUILTINS; i++)
         printf("  %s\n", BUILTINS[i].usage);
-    puts("\nSyntax: cmd args  |  < > >> 2>  &  ;  &&  ||  ( )  'quotes' \"$VAR\"  $?  $(cmd)  ~  * ? [a-z]");
+    puts("\nSyntax: NAME=value  |  cmd args  |  < > >> 2>  &  ;  &&  ||  ( )  'quotes' \"$VAR\"  $?  $(cmd)  ~  * ? [a-z]");
     puts("        if ...; then ...; elif ...; else ...; fi  |  while ...; do ...; done");
     return 0;
 }

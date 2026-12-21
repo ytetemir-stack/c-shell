@@ -49,7 +49,7 @@ static int open_or_report(const char *path, int flags)
 /* Expands the target, opens it and puts it in place of fd `to`. */
 static int redirect(const char *word, int flags, int to)
 {
-    char *path = expand_string(word);
+    char *path = expand_string(word, NULL);
     int fd = open_or_report(path, flags);
     free(path);
     if (fd < 0)
@@ -94,6 +94,54 @@ static void reset_child_signals(void)
     signal(SIGCHLD, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
     unblock_sigint(); /* blocked by fork_child() */
+}
+
+/* Performs the NAME=value words of a command. Returns the exit status of the
+ * last $(...) in the values, `status` if there was none. */
+static int assign(const command *c, bool export, int status)
+{
+    for (size_t i = 0; i < c->nassign; i++) {
+        size_t n = var_name_len(c->argv[i]);
+        char *value = expand_string(c->argv[i] + n + 1, &status);
+        char *name = xstrdup(c->argv[i]);
+        name[n] = '\0';
+        if (export)
+            var_export(name, value);
+        else
+            var_set(name, value);
+        free(name);
+        free(value);
+    }
+    return status;
+}
+
+/* `X=1 builtin`: X has the new value only while the builtin runs. */
+static int run_builtin_with_env(const command *c, char **argv)
+{
+    typedef struct { char *name, *old; bool exported; } saved_var;
+    saved_var *saved = xmalloc(c->nassign * sizeof *saved);
+
+    for (size_t i = 0; i < c->nassign; i++) {
+        char *name = saved[i].name = xstrdup(c->argv[i]);
+        name[var_name_len(name)] = '\0';
+        const char *old = var_get(name);
+        saved[i].old = old ? xstrdup(old) : NULL;
+        saved[i].exported = getenv(name) != NULL;
+    }
+    assign(c, true, 0);
+    int status = run_builtin(argv);
+
+    for (size_t i = c->nassign; i-- > 0; ) {
+        var_unset(saved[i].name);
+        if (saved[i].old && saved[i].exported)
+            var_export(saved[i].name, saved[i].old);
+        else if (saved[i].old)
+            var_set(saved[i].name, saved[i].old);
+        free(saved[i].name);
+        free(saved[i].old);
+    }
+    free(saved);
+    return status;
 }
 
 static int run_if(command *c)
@@ -170,8 +218,9 @@ pid_t fork_child(void)
  * that `cd` and `exit` affect the shell, or a foreground `if` / `while`.
  * Redirections are applied to the shell's own fds and undone afterwards.
  *
- * An argv that expanded to nothing only does its redirections and gives
- * `empty_status`: 0 for `$UNSET`, the status of the substitution for `$(cmd)`.
+ * An argv that expanded to nothing only does its assignments and redirections
+ * and gives `empty_status`: 0 for `$UNSET`, the status of the substitution for
+ * `$(cmd)`.
  */
 static int run_in_shell(command *c, char **argv, int empty_status)
 {
@@ -189,7 +238,7 @@ static int run_in_shell(command *c, char **argv, int empty_status)
     else if (c->kind != CMD_SIMPLE)
         status = run_compound(c);
     else
-        status = argv ? run_builtin(argv) : empty_status;
+        status = argv ? run_builtin_with_env(c, argv) : assign(c, false, empty_status);
     fflush(stdout);
     fflush(stderr);
 
@@ -232,6 +281,7 @@ static void exec_child(command *c, char **argv)
     }
     if (apply_redirections(c) < 0)
         _exit(1);
+    empty_status = assign(c, true, empty_status);
     if (!argv)
         _exit(empty_status);
 

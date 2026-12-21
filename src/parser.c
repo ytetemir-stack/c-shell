@@ -155,7 +155,11 @@ static src_status parse_simple(parser *ps, command *c)
 {
     while (at(ps, TOK_WORD) || at_redirect(ps)) {
         if (at(ps, TOK_WORD)) {
-            argv_push(c, ps->tl->items[ps->i++].text);
+            const char *word = ps->tl->items[ps->i++].text;
+            size_t n = var_name_len(word);
+            if (n && word[n] == '=' && c->nassign == c->argc)
+                c->nassign++;
+            argv_push(c, word);
         } else {
             src_status st = parse_redirect(ps, c);
             if (st != SRC_OK)

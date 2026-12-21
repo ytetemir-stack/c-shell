@@ -45,6 +45,30 @@ check "escaped dollar"    '$HOME'         0  'echo \$HOME'
 check "dq escaped dollar" '$HOME'         0  'echo "\$HOME"'
 check "empty var"         "[]"            0  'echo "[$NOPE_UNSET]"'
 
+# --- variables ---
+check "assign"            "1"             0  'X=1; echo $X'
+check "assign not exported" "[]"          0  "X=1; sh -c 'echo [\$X]'"
+check "assign exported"   "[2]"           0  "export X=1; X=2; sh -c 'echo [\$X]'"
+check "export later"      "[1]"           0  "X=1; export X; sh -c 'echo [\$X]'"
+check "prefix assign"     "[1]"           0  "X=1 sh -c 'echo [\$X]'"
+check "prefix is local"   "[]"            0  "X=1 true; echo [\$X]"
+check "prefix builtin"    "/ old"         0  "HOME=/ cd; HOME=old; echo \$(pwd) \$HOME"
+check "prefix restores"   "a"             0  "X=a; X=b pwd > /dev/null; echo \$X"
+check "prefix same twice" "[a]"           0  "X=a; X=b X=c pwd > /dev/null; echo [\$X]"
+check "assign several"    "1 12"          0  'A=1 B=${A}2; echo $A $B'
+check "assign no split"   "a  b"          0  'X="a  b"; Y=$X; echo "$Y"'
+check "assign no glob"    "*"             0  'X=*; echo "$X"'
+check "assign tilde"      "$HOME/x"       0  'X=~/x; echo $X'
+check "assign subst"      "ab"            0  'X=$(echo a)b; echo $X'
+check "assign status"     ""              3  'X=$(exit 3)'
+check "assign self"       "aa"            0  'X=a; X=$X$X; echo $X'
+check "assign quoted ="   ""              127 "X'='1"
+check "assign as arg"     "X=1"           0  "echo X=1"
+check "bad name"          ""              127 "1X=1"
+check "unset local"       "[]"            0  'X=1; unset X; echo [$X]'
+check "export bad name"   ""              1  "export 1x=2"
+check "assign in pipe"    "[]"            0  'X=1 | true; echo [$X]'
+
 # --- field splitting ---
 check "split var"         "3"             0  "export V='a b  c'; printf '%s\\n' \$V | wc -l"
 check "quoted no split"   "a b  c"        0  "export V='a b  c'; echo \"\$V\""

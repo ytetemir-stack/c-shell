@@ -99,6 +99,7 @@ typedef struct {
     command_kind kind;
     char **argv;      /* NULL-terminated, unexpanded (see expand.c) */
     size_t argc;
+    size_t nassign;   /* how many words at the start are NAME=value */
     cmd_list cond;
     cmd_list body;
     cmd_list else_body; /* `elif` is an else with another `if` in it */
@@ -129,14 +130,23 @@ src_status parse_source(const char *src, cmd_list *out);
 void report_incomplete(void);
 void cmd_list_free(cmd_list *cl);
 
+/* ---------- variables ---------- */
+
+size_t var_name_len(const char *s); /* length of the NAME at the start of s, 0 if none */
+const char *var_get(const char *name);               /* NULL if not set */
+void var_set(const char *name, const char *value);   /* NAME=value */
+void var_export(const char *name, const char *value); /* NULL keeps the value */
+void var_unset(const char *name);
+
 /* ---------- expansion ---------- */
 
-/* Expands the words of a command. One word can give zero, one or many
+/* Expands the words of a command after its assignments. One word can give zero, one or many
  * arguments. The command is not changed, so it can run again. Returns the
  * exit status of the last $(...), 0 if there was none. */
 int expand_argv(const command *c, strvec *out);
-/* Expands a word to exactly one string (redirect targets); malloc'd. */
-char *expand_string(const char *word);
+/* Expands a word to exactly one string (redirect targets, assigned values);
+ * malloc'd. If status is not NULL, a $(...) stores its exit status there. */
+char *expand_string(const char *word, int *status);
 
 /* ---------- globbing ---------- */
 

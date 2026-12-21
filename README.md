@@ -35,6 +35,7 @@ t:~/c-shell$ fg %2
 | Job control | Ctrl+Z, `jobs`, `fg [%n]`, `bg [%n]` |
 | Signals | Ctrl+C kills the foreground job (every stage of a pipeline), never the shell; Ctrl+C at the prompt clears the line |
 | Quoting | `'single'`, `"double"`, `\` escapes |
+| Variables | `X=1` for the shell, `X=1 cmd` for one command, `export X` for all commands |
 | Expansion | `$VAR`, `${VAR}`, `$?`, `~`; unquoted values are split into words |
 | Command substitution | `$(cmd)`, nested and inside double quotes: `echo "$(basename "$(pwd)")"` |
 | Globbing | `*`, `?`, `[abc]`, `[a-z]`, `[!abc]`, in any part of a path: `src/*/*.c` |
@@ -54,7 +55,7 @@ done
 ```
 
 Not supported (on purpose, to keep the core readable): here-docs, `for`, `case`,
-functions, `NAME=value` without `export`, arithmetic `$(( ))`, backquotes, `$IFS`.
+functions, arithmetic `$(( ))`, backquotes, `$IFS`.
 
 ## Build and run
 
@@ -180,6 +181,7 @@ src/
   lexer.c      tokenizer: operators, word boundaries, comments
   parser.c     tokens → command tree, syntax errors
   expand.c     ~, $VAR, $?, $(cmd), field splitting, quote removal
+  vars.c       shell variables and the environment
   glob.c       wildcard matching and directory walk
   exec.c       fork / pipe / dup2 / execvp, redirections, if / while, $(cmd)
   jobs.c       job table, waitpid, Stopped / Done reporting

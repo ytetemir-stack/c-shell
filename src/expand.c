@@ -114,7 +114,7 @@ static const char *expand_dollar(expander *x, const char *p, bool quoted)
     char *name = xmalloc(n + 1);
     memcpy(name, start, n);
     name[n] = '\0';
-    const char *val = getenv(name);
+    const char *val = var_get(name);
     if (val)
         put_value(x, val, quoted);
     free(name);
@@ -142,7 +142,7 @@ static const char *expand_double_quotes(expander *x, const char *p)
 static void expand_word(expander *x, const char *p)
 {
     if (*p == '~' && (p[1] == '/' || p[1] == '\0')) {
-        const char *home = getenv("HOME");
+        const char *home = var_get("HOME");
         put_value(x, home ? home : "~", true);
         p++;
     }
@@ -170,37 +170,36 @@ static void expand_word(expander *x, const char *p)
     end_field(x);
 }
 
-/* NAME=... : the arguments of `export` that must stay in one piece. */
-static bool is_assignment(const char *s)
-{
-    size_t n = 0;
-    while (isalnum((unsigned char)s[n]) || s[n] == '_')
-        n++;
-    return n > 0 && s[n] == '=';
-}
-
 int expand_argv(const command *c, strvec *out)
 {
     int status = 0;
-    bool is_export = strcmp(c->argv[0], "export") == 0;
+    bool is_export = c->nassign < c->argc && strcmp(c->argv[c->nassign], "export") == 0;
 
-    for (size_t i = 0; i < c->argc; i++) {
+    for (size_t i = c->nassign; i < c->argc; i++) {
         expander x = { .out = out, .status = status };
-        x.split = !(is_export && is_assignment(c->argv[i]));
-        expand_word(&x, c->argv[i]);
+        const char *word = c->argv[i];
+        size_t name = var_name_len(word);
+
+        x.split = !(is_export && name && word[name] == '=');
+        if (!x.split) /* `export NAME=value` works like NAME=value */
+            for (const char *value = word + name + 1; word < value; word++)
+                put_quoted(&x, *word);
+        expand_word(&x, word);
         free(x.field.buf);
         status = x.status;
     }
     return status;
 }
 
-char *expand_string(const char *word)
+char *expand_string(const char *word, int *status)
 {
     strvec v = {0};
-    expander x = { .out = &v, .split = false };
+    expander x = { .out = &v, .split = false, .status = status ? *status : 0 };
 
     expand_word(&x, word);
     free(x.field.buf);
+    if (status)
+        *status = x.status;
     char *s = v.len ? v.items[0] : xstrdup("");
     free(v.items); /* without splitting there is at most one field */
     return s;

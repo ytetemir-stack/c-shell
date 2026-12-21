@@ -239,6 +239,6 @@ static int b_help(char **argv)
     puts("Builtins:");
     for (size_t i = 0; i < NBUILTINS; i++)
         printf("  %s\n", BUILTINS[i].usage);
-    puts("\nSyntax: cmd args  |  < > >> 2>  &  ;  &&  ||  'quotes' \"$VAR\"  $?  ~  * ? [a-z]");
+    puts("\nSyntax: cmd args  |  < > >> 2>  &  ;  &&  ||  'quotes' \"$VAR\"  $?  $(cmd)  ~  * ? [a-z]");
     return 0;
 }

@@ -16,12 +16,10 @@
 #include <termios.h>
 #include <unistd.h>
 
-static volatile sig_atomic_t got_sigint = 0;
-
 static void on_sigint(int sig)
 {
     (void)sig;
-    got_sigint = 1;
+    g_interrupted = 1;
 }
 
 /*
@@ -88,32 +86,6 @@ static void print_prompt(void)
     fflush(stdout);
 }
 
-/* Lexes, parses and runs one line. */
-static void execute_line(const char *line)
-{
-    token_list tl = {0};
-    if (lex(line, &tl) < 0) {
-        g_last_status = 2;
-        token_list_free(&tl);
-        return;
-    }
-    if (tl.len == 0) {
-        token_list_free(&tl);
-        return;
-    }
-
-    cmd_list cl;
-    if (parse(&tl, &cl) < 0) {
-        g_last_status = 2;
-        token_list_free(&tl);
-        return;
-    }
-    token_list_free(&tl);
-
-    run_list(&cl);
-    cmd_list_free(&cl);
-}
-
 static int run_stream(FILE *in)
 {
     char *line = NULL;
@@ -127,10 +99,10 @@ static int run_stream(FILE *in)
         }
 
         errno = 0;
-        got_sigint = 0;
+        g_interrupted = 0;
         ssize_t n = getline(&line, &cap, in);
         if (n < 0) {
-            if (g_interactive && (errno == EINTR || got_sigint)) {
+            if (g_interactive && (errno == EINTR || g_interrupted)) {
                 /* Ctrl+C at the prompt: drop the line, show a new prompt. */
                 clearerr(in);
                 putchar('\n');
@@ -142,7 +114,7 @@ static int run_stream(FILE *in)
         if (n > 0 && line[n - 1] == '\n')
             line[n - 1] = '\0';
 
-        execute_line(line);
+        g_last_status = run_source(line);
         if (g_should_exit)
             break;
     }
@@ -158,7 +130,7 @@ int main(int argc, char **argv)
     jobs_init();
 
     if (argc >= 3 && strcmp(argv[1], "-c") == 0) {
-        execute_line(argv[2]);
+        g_last_status = run_source(argv[2]);
         jobs_reap();
         return g_should_exit ? g_exit_code : g_last_status;
     }

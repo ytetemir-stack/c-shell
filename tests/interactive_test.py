@@ -111,6 +111,31 @@ def interactive_program_gets_terminal():
     sh.expect(PROMPT)
 
 
+def ctrl_c_stops_the_whole_line():
+    import time
+    sh.sendline("sleep 30; echo NOT''REACHED")
+    time.sleep(0.3)
+    sh.sendintr()
+    sh.expect(r"\[130\]")
+    assert "NOTREACHED" not in sh.before, sh.before
+    sh.expect(PROMPT)
+
+
+def ctrl_c_in_substitution():
+    import time
+    sh.sendline("echo NOT''REACHED $(sleep 30)")
+    time.sleep(0.3)
+    sh.sendcontrol("z")                  # ignored: only the shell could resume it
+    time.sleep(0.2)
+    sh.sendintr()
+    sh.expect(r"\[130\]")
+    assert "NOTREACHED" not in sh.before, sh.before
+    sh.expect(PROMPT)
+    sh.sendline("echo $(echo al)ive")
+    sh.expect(r"\r\nalive\r\n")
+    sh.expect(PROMPT)
+
+
 def ctrl_d_exits():
     sh.sendeof()
     sh.expect("exit")
@@ -124,6 +149,8 @@ step("Ctrl+Z then bg resumes in background", ctrl_z_then_bg)
 step("background job reported as Done", background_job_reported_done)
 step("Ctrl+C kills every stage of a pipeline", ctrl_c_kills_whole_pipeline)
 step("foreground job owns the terminal", interactive_program_gets_terminal)
+step("Ctrl+C drops the rest of the line", ctrl_c_stops_the_whole_line)
+step("Ctrl+C aborts a command substitution", ctrl_c_in_substitution)
 step("Ctrl+D exits", ctrl_d_exits)
 
 print("failed:", failures)

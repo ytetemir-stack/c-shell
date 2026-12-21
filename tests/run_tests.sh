@@ -82,6 +82,33 @@ check "backtracking"      "g/a.txt g/with space.txt"       0  "echo g/*a*.*t*t"
 check "glob in pipe"      "3"             0  "ls g/*.txt | wc -l"
 check "redirect no glob"  "hi"            0  "echo hi > 'q*'; cat 'q*'; rm 'q*'"
 
+# --- command substitution ---
+check "subst"             "a b"           0  "echo \$(echo a b)"
+check "subst in word"     "x5y"           0  "echo x\$(echo 5)y"
+check "subst splits"      "3"             0  "sh -c 'echo \$#' sh \$(printf 'a b\nc\n')"
+check "subst dq keeps nl" $'a\n  b'       0  "echo \"\$(printf 'a\n  b\n\n')\""
+check "subst nested"      "deep"          0  'echo $(echo $(echo $(echo deep)))'
+check "subst nested dq"   "a  b c"        0  'echo "$(echo "a  b" "$(echo c)")"'
+check "subst quoted )"    ")"             0  'echo $(echo ")")'
+check "subst sq literal"  '$(echo a)'     0  "echo '\$(echo a)'"
+check "subst esc literal" '$(echo a)'     0  'echo "\$(echo a)"'
+check "subst pipeline"    "2"             0  "echo \$(printf 'a\nb\n' | wc -l)"
+check "subst list"        "a b"           0  'echo $(echo a; true && echo b)'
+check "subst empty"       "0"             0  "sh -c 'echo \$#' sh \$(true)"
+check "subst empty dq"    "1"             0  "sh -c 'echo \$#' sh \"\$(true)\""
+check "subst as command"  "hi"            0  '$(echo echo) hi'
+check "subst status"      ""              3  '$(exit 3)'
+check "subst sees status" "1"             0  'false; echo $(echo $?)'
+check "subst no leak"     "$TMP"          0  'echo $(cd /) $(pwd)'
+check "subst exit local"  "a b"           0  'echo $(echo a; exit 5) b'
+check "subst export"      "1 2  3"        0  'export V=$(echo "1 2  3"); echo "$V"'
+check "subst glob result" "g/a.txt g/b.txt" 0 "echo \$(echo 'g/?.txt')"
+check "subst in redirect" "hi"            0  'echo hi > $(echo out1); cat out1'
+check "subst in pipe"     "X"             0  'echo $(echo x) | tr a-z A-Z'
+check "subst big output"  "108893"        0  'printf %s "$(seq 1 20000)" | wc -c'
+check "subst unclosed"    ""              2  'echo $(echo a'
+check "subst dq unclosed" ""              2  'echo "$(echo a"'
+
 # --- pipes ---
 check "pipe"              "3"             0  "printf 'a\nb\nc\n' | wc -l"
 check "long pipe"         "C"             0  "printf 'a\nb\nc\n' | tail -n 1 | tr a-z A-Z"

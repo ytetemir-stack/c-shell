@@ -50,6 +50,7 @@ job *jobs_add(pid_t pgid, const pid_t *pids, size_t npids, const char *text)
     j->nalive = npids;
     j->state = JOB_RUNNING;
     j->status = 0;
+    j->sigint = false;
     j->text = xstrdup(text ? text : "");
     table[slot] = j;
     return j;
@@ -106,12 +107,11 @@ static job *mark_status(pid_t pid, int st)
             } else {
                 j->pids[k] = 0;
                 j->nalive--;
-                if (k == j->npids - 1)
+                if (k == j->npids - 1) {
                     j->status = status_to_code(st);
-                if (WIFSIGNALED(st) && WTERMSIG(st) == SIGINT && g_interactive &&
-                    k == j->npids - 1)
-                    putchar('\n'); /* the terminal echoed ^C; move past it */
-                else if (WIFSIGNALED(st) && WTERMSIG(st) != SIGINT &&
+                    j->sigint = WIFSIGNALED(st) && WTERMSIG(st) == SIGINT;
+                }
+                if (WIFSIGNALED(st) && WTERMSIG(st) != SIGINT &&
                     WTERMSIG(st) != SIGPIPE)
                     fprintf(stderr, "cshell: %s (signal %d)\n",
                             strsignal(WTERMSIG(st)), WTERMSIG(st));
@@ -168,10 +168,13 @@ void jobs_print(void)
 int jobs_wait_foreground(job *j)
 {
     int id = j->id;
+    /* Without job control a stopped child is simply waited for: whoever
+     * stopped it (our parent shell) will also continue it. */
+    int flags = g_interactive ? WUNTRACED : 0;
 
     while (j->state == JOB_RUNNING) {
         int st;
-        pid_t pid = waitpid(-1, &st, WUNTRACED);
+        pid_t pid = waitpid(-1, &st, flags);
         if (pid < 0) {
             if (errno == EINTR)
                 continue;
@@ -188,6 +191,10 @@ int jobs_wait_foreground(job *j)
         /* Take the terminal back and restore our own terminal modes. */
         tcsetpgrp(g_terminal_fd, g_shell_pgid);
         tcsetattr(g_terminal_fd, TCSADRAIN, &g_shell_tmodes);
+        if (j->sigint) {
+            putchar('\n');     /* the terminal echoed ^C; move past it */
+            g_interrupted = 1; /* do not run the rest of the line */
+        }
     }
 
     if (j->state == JOB_STOPPED) {

@@ -1,6 +1,7 @@
 #ifndef SHELL_H
 #define SHELL_H
 
+#include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <sys/types.h>
@@ -61,6 +62,9 @@ typedef struct {
 /* Returns 0 on success, -1 on a syntax error (message already printed). */
 int lex(const char *line, token_list *out);
 void token_list_free(token_list *tl);
+/* p points just after "$("; returns the text after the matching ')', or NULL
+ * if there is none (message already printed). */
+const char *skip_substitution(const char *p);
 
 /* ---------- parser ---------- */
 
@@ -99,8 +103,9 @@ void cmd_list_free(cmd_list *cl);
 /* ---------- expansion ---------- */
 
 /* Expands the words of a command. One word can give zero, one or many
- * arguments. The command is not changed, so it can run again. */
-void expand_argv(const command *c, strvec *out);
+ * arguments. The command is not changed, so it can run again. Returns the
+ * exit status of the last $(...), 0 if there was none. */
+int expand_argv(const command *c, strvec *out);
 /* Expands a word to exactly one string (redirect targets); malloc'd. */
 char *expand_string(const char *word);
 
@@ -124,6 +129,7 @@ typedef struct {
     size_t nalive;
     job_state state;
     int status;     /* exit status of the last process in the pipeline */
+    bool sigint;    /* that process was killed by SIGINT */
     char *text;
 } job;
 
@@ -145,7 +151,15 @@ extern int  g_terminal_fd;
 extern pid_t g_shell_pgid;
 extern struct termios g_shell_tmodes;
 
+/* Ctrl+C: drop the rest of the current command line. Set by the SIGINT handler
+ * when the shell owns the terminal, and when a foreground job dies of SIGINT. */
+extern volatile sig_atomic_t g_interrupted;
+
 int run_list(cmd_list *cl);
+int run_source(const char *src); /* lex + parse + run; returns the exit status */
+/* Runs src in a child process and appends its stdout to out, without trailing
+ * newlines. Returns the exit status of the child. */
+int capture_output(const char *src, sbuf *out);
 
 /* ---------- builtins ---------- */
 

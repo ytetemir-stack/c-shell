@@ -32,12 +32,13 @@ t:~/c-shell$ fg %2
 | Signals | Ctrl+C kills the foreground job (every stage of a pipeline), never the shell; Ctrl+C at the prompt clears the line |
 | Quoting | `'single'`, `"double"`, `\` escapes |
 | Expansion | `$VAR`, `${VAR}`, `$?`, `~`; unquoted values are split into words |
+| Command substitution | `$(cmd)`, nested and inside double quotes: `echo "$(basename "$(pwd)")"` |
 | Globbing | `*`, `?`, `[abc]`, `[a-z]`, `[!abc]`, in any part of a path: `src/*/*.c` |
 | Builtins | `cd [dir\|-]`, `pwd`, `exit [n]`, `export`, `unset`, `jobs`, `fg`, `bg`, `help` |
 | Modes | interactive REPL, `cshell script.sh`, `cshell -c 'cmd'`, commands on stdin |
 
 Not supported (on purpose, to keep the core readable): subshells `( )`,
-command substitution `$( )`, here-docs, `if`/`while`.
+here-docs, `if`/`while`.
 
 ## Build and run
 
@@ -112,6 +113,10 @@ Points worth noting:
   because `cd` and `exit` must change the shell itself. Their redirections are
   applied to the shell's own fds and restored with saved `dup` copies. Inside a
   pipeline a builtin runs in a forked child like any other command.
+- **`$(...)` is a fork with stdout connected to a pipe.** The child stays in the
+  shell's own process group: Ctrl+C kills it and also reaches the shell, which
+  then drops the whole line. The words of a pipeline are expanded in the child
+  that runs the stage, so `echo $(sleep 5) &` does not block the prompt.
 
 ### Signals and the terminal
 

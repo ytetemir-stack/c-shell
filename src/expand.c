@@ -7,6 +7,7 @@
  * through, in one pass over the source text:
  *   1. ~ at the start             -> $HOME
  *   2. $NAME, ${NAME}, $?         -> value
+ *      $(command)                 -> its output
  *   3. field splitting            unquoted values are split at whitespace
  *   4. quote removal              '...', "...", \x
  *   5. pathname expansion         unquoted * ? [...] (glob.c)
@@ -27,6 +28,7 @@ typedef struct {
     sbuf field;      /* the current field, as a glob pattern */
     bool in_field;   /* true once the field exists, even if it is empty ("") */
     bool split;      /* do field splitting and globbing */
+    int status;      /* exit status of the last $(...) */
 } expander;
 
 static void put_quoted(expander *x, char c)
@@ -72,6 +74,24 @@ static void put_value(expander *x, const char *val, bool quoted)
 /* Expands the $... reference at p (pointing at '$'); returns the text after it. */
 static const char *expand_dollar(expander *x, const char *p, bool quoted)
 {
+    if (p[1] == '(') {
+        const char *end = skip_substitution(p + 2);
+        if (!end) /* cannot happen: the lexer has checked it */
+            return p + strlen(p);
+        size_t n = (size_t)(end - 1 - (p + 2));
+        char *src = xmalloc(n + 1);
+        memcpy(src, p + 2, n);
+        src[n] = '\0';
+
+        sbuf text = {0};
+        x->status = capture_output(src, &text);
+        if (text.buf)
+            put_value(x, text.buf, quoted);
+        free(text.buf);
+        free(src);
+        return end;
+    }
+
     if (p[1] == '?') {
         char num[16];
         snprintf(num, sizeof num, "%d", g_last_status);
@@ -155,16 +175,19 @@ static bool is_assignment(const char *s)
     return n > 0 && s[n] == '=';
 }
 
-void expand_argv(const command *c, strvec *out)
+int expand_argv(const command *c, strvec *out)
 {
+    int status = 0;
     bool is_export = strcmp(c->argv[0], "export") == 0;
 
     for (size_t i = 0; i < c->argc; i++) {
-        expander x = { .out = out };
+        expander x = { .out = out, .status = status };
         x.split = !(is_export && is_assignment(c->argv[i]));
         expand_word(&x, c->argv[i]);
         free(x.field.buf);
+        status = x.status;
     }
+    return status;
 }
 
 char *expand_string(const char *word)

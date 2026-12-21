@@ -4,8 +4,8 @@
  * Handles:
  *   - whitespace separation
  *   - operators: | || & && ; < > >> 2>
- *   - finding where a word ends: quotes '...' "..." and backslashes can hide
- *     spaces and operators
+ *   - finding where a word ends: quotes '...' "...", backslashes and $(...)
+ *     can hide spaces and operators, and they nest: "$(echo "a b")"
  *   - # comments at the start of a word
  *
  * Words are stored as typed. Quotes, variables and wildcards are processed in
@@ -42,35 +42,71 @@ static bool is_op_char(char c)
     return c == '|' || c == '&' || c == ';' || c == '<' || c == '>';
 }
 
-static int unterminated(char quote)
+static const char *skip_double_quotes(const char *p);
+
+static const char *skip_single_quotes(const char *p)
 {
-    fprintf(stderr, "cshell: syntax error: unterminated %c\n", quote);
-    return -1;
+    p = strchr(p, '\'');
+    if (!p) {
+        fputs("cshell: syntax error: unterminated '\n", stderr);
+        return NULL;
+    }
+    return p + 1;
 }
 
-/* Moves *pp past the word that starts there; -1 if a quote is not closed. */
-static int skip_word(const char **pp)
+/* Skips one quoted, escaped, substituted or ordinary character. */
+static const char *skip_unit(const char *p)
 {
-    const char *p = *pp;
+    if (*p == '\'')
+        return skip_single_quotes(p + 1);
+    if (*p == '"')
+        return skip_double_quotes(p + 1);
+    if (p[0] == '$' && p[1] == '(')
+        return skip_substitution(p + 2);
+    if (*p == '\\' && p[1])
+        return p + 2;
+    return p + 1;
+}
 
-    while (*p && *p != ' ' && *p != '\t' && *p != '\n' && !is_op_char(*p)) {
-        if (*p == '\'') {
-            p = strchr(p + 1, '\'');
-            if (!p)
-                return unterminated('\'');
-        } else if (*p == '"') {
-            for (p++; *p && *p != '"'; p++)
-                if (*p == '\\' && p[1])
-                    p++;
-            if (!*p)
-                return unterminated('"');
-        } else if (*p == '\\' && p[1]) {
-            p++;
-        }
-        p++;
+static const char *skip_double_quotes(const char *p)
+{
+    while (p && *p && *p != '"')
+        p = *p == '\'' ? p + 1 : skip_unit(p); /* ' is ordinary here */
+    if (p && !*p) {
+        fputs("cshell: syntax error: unterminated \"\n", stderr);
+        return NULL;
     }
-    *pp = p;
-    return 0;
+    return p ? p + 1 : NULL;
+}
+
+const char *skip_substitution(const char *p)
+{
+    int depth = 1;
+    bool word_start = true;
+
+    while (p && *p) {
+        if (*p == '#' && word_start) {
+            p += strcspn(p, "\n");
+            continue;
+        }
+        if (*p == ')' && --depth == 0)
+            return p + 1;
+        if (*p == '(')
+            depth++;
+        word_start = strchr(" \t\n;|&()", *p) != NULL;
+        p = skip_unit(p);
+    }
+    if (p)
+        fputs("cshell: syntax error: unterminated $(\n", stderr);
+    return NULL;
+}
+
+/* Returns the end of the word that starts at p, NULL if something is not closed. */
+static const char *skip_word(const char *p)
+{
+    while (p && *p && *p != ' ' && *p != '\t' && *p != '\n' && !is_op_char(*p))
+        p = skip_unit(p);
+    return p;
 }
 
 int lex(const char *line, token_list *out)
@@ -103,7 +139,8 @@ int lex(const char *line, token_list *out)
         }
 
         const char *start = p;
-        if (skip_word(&p) < 0)
+        p = skip_word(p);
+        if (!p)
             return -1;
         size_t n = (size_t)(p - start);
         char *word = xmalloc(n + 1);

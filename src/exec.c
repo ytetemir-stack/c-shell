@@ -27,6 +27,7 @@ bool  g_interactive = false;
 int   g_terminal_fd = STDIN_FILENO;
 pid_t g_shell_pgid  = 0;
 struct termios g_shell_tmodes;
+volatile sig_atomic_t g_interrupted = 0;
 
 static int open_or_report(const char *path, int flags)
 {
@@ -68,17 +69,20 @@ static void reset_child_signals(void)
 {
     signal(SIGINT,  SIG_DFL);
     signal(SIGQUIT, SIG_DFL);
-    signal(SIGTSTP, SIG_DFL);
-    signal(SIGTTIN, SIG_DFL);
-    signal(SIGTTOU, SIG_DFL);
+    if (g_interactive) {
+        signal(SIGTSTP, SIG_DFL);
+        signal(SIGTTIN, SIG_DFL);
+        signal(SIGTTOU, SIG_DFL);
+    }
     signal(SIGCHLD, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
 }
 
 /* A builtin alone in the foreground runs inside the shell itself, so that
  * `cd` and `exit` affect the shell. Redirections are applied temporarily.
- * An argv that expanded to nothing (`$UNSET`) only does its redirections. */
-static int run_builtin_in_shell(const command *c, char **argv)
+ * An argv that expanded to nothing only does its redirections and gives
+ * `empty_status`: 0 for `$UNSET`, the status of the substitution for `$(cmd)`. */
+static int run_builtin_in_shell(const command *c, char **argv, int empty_status)
 {
     int saved[3] = { dup(STDIN_FILENO), dup(STDOUT_FILENO), dup(STDERR_FILENO) };
     int status;
@@ -87,7 +91,7 @@ static int run_builtin_in_shell(const command *c, char **argv)
     if (apply_redirections(c) < 0)
         status = 1;
     else
-        status = argv ? run_builtin(argv) : 0;
+        status = argv ? run_builtin(argv) : empty_status;
     fflush(stdout);
     fflush(stderr);
 
@@ -102,14 +106,15 @@ static int run_builtin_in_shell(const command *c, char **argv)
 static void exec_child(const command *c, char **argv)
 {
     strvec words = {0};
+    int empty_status = 0;
     if (!argv) {
-        expand_argv(c, &words);
+        empty_status = expand_argv(c, &words);
         argv = words.items;
     }
     if (apply_redirections(c) < 0)
         _exit(1);
     if (!argv)
-        _exit(0);
+        _exit(empty_status);
 
     if (is_builtin(argv[0])) {
         int st = run_builtin(argv);
@@ -168,6 +173,9 @@ static int run_forked(pipeline *pl, char **argv)
                     tcsetpgrp(g_terminal_fd, pgid ? pgid : getpid());
             }
             reset_child_signals();
+            /* No job control below this point: whatever the child forks
+             * stays in its process group. */
+            g_interactive = false;
 
             if (prev_read >= 0) {
                 dup2(prev_read, STDIN_FILENO);
@@ -237,11 +245,14 @@ static int run_pipeline(pipeline *pl)
      * is a builtin, so the shell expands it before deciding to fork. */
     const command *c = &pl->cmds[0];
     strvec words = {0};
-    expand_argv(c, &words);
+    int empty_status = expand_argv(c, &words);
 
     int status;
-    if (words.len == 0 || is_builtin(words.items[0]))
-        status = run_builtin_in_shell(c, words.items);
+    if (g_interrupted) { /* Ctrl+C during a $(...) */
+        putchar('\n');
+        status = 128 + SIGINT;
+    } else if (words.len == 0 || is_builtin(words.items[0]))
+        status = run_builtin_in_shell(c, words.items, empty_status);
     else
         status = run_forked(pl, words.items);
     sv_free(&words);
@@ -252,7 +263,7 @@ int run_list(cmd_list *cl)
 {
     next_op prev = NEXT_SEQ;
 
-    for (size_t i = 0; i < cl->len && !g_should_exit; i++) {
+    for (size_t i = 0; i < cl->len && !g_should_exit && !g_interrupted; i++) {
         pipeline *pl = &cl->items[i];
 
         bool skip = (prev == NEXT_AND && g_last_status != 0) ||
@@ -263,4 +274,87 @@ int run_list(cmd_list *cl)
         prev = pl->next;
     }
     return g_last_status;
+}
+
+int run_source(const char *src)
+{
+    token_list tl = {0};
+    cmd_list cl;
+    int status = g_last_status; /* an empty line keeps $? */
+
+    if (lex(src, &tl) < 0) {
+        status = 2;
+    } else if (tl.len > 0) {
+        if (parse(&tl, &cl) < 0) {
+            status = 2;
+        } else {
+            status = run_list(&cl);
+            cmd_list_free(&cl);
+        }
+    }
+    token_list_free(&tl);
+    return status;
+}
+
+/*
+ * $(...): the child runs src with stdout connected to a pipe, the shell reads
+ * the pipe until every writer has closed it.
+ *
+ * The child stays in the shell's own process group, so Ctrl+C reaches both:
+ * it kills the child and sets g_interrupted in the shell. Ctrl+Z stays
+ * ignored in the child, because the shell could not continue without it.
+ */
+int capture_output(const char *src, sbuf *out)
+{
+    int fds[2];
+    size_t base = out->len;
+
+    if (pipe(fds) < 0) {
+        perror("cshell: pipe");
+        return 1;
+    }
+    fflush(stdout);
+    fflush(stderr);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        perror("cshell: fork");
+        close(fds[0]);
+        close(fds[1]);
+        return 1;
+    }
+    if (pid == 0) {
+        g_interactive = false;
+        reset_child_signals();
+        close(fds[0]);
+        if (fds[1] != STDOUT_FILENO) {
+            dup2(fds[1], STDOUT_FILENO);
+            close(fds[1]);
+        }
+        int st = run_source(src);
+        fflush(stdout);
+        _exit(g_should_exit ? g_exit_code : st);
+    }
+
+    close(fds[1]);
+    char buf[4096];
+    for (;;) {
+        ssize_t n = read(fds[0], buf, sizeof buf);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            break;
+        for (ssize_t i = 0; i < n; i++)
+            if (buf[i]) /* a C string cannot hold NUL bytes */
+                sb_putc(out, buf[i]);
+    }
+    close(fds[0]);
+
+    while (out->len > base && out->buf[out->len - 1] == '\n')
+        out->buf[--out->len] = '\0';
+
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+        ;
+    return WIFSIGNALED(st) ? 128 + WTERMSIG(st) : WEXITSTATUS(st);
 }

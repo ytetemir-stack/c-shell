@@ -136,6 +136,24 @@ def ctrl_c_in_substitution():
     sh.expect(PROMPT)
 
 
+def subshell_is_one_job():
+    import time
+    sh.sendline("(sleep 0.6; echo sub''shell done)")
+    time.sleep(0.2)
+    sh.sendcontrol("z")                  # stops the subshell and its sleep
+    sh.expect(r"\[1\]  Stopped\s+\(sleep 0\.6; echo")
+    sh.expect(PROMPT)
+    sh.sendline("fg")
+    sh.expect("subshell done")
+    sh.expect(PROMPT)
+    sh.sendline("(sleep 30; echo NOT''REACHED)")
+    time.sleep(0.3)
+    sh.sendintr()
+    sh.expect(r"\[130\]")
+    assert "NOTREACHED" not in sh.before, sh.before
+    sh.expect(PROMPT)
+
+
 def ctrl_d_exits():
     sh.sendeof()
     sh.expect("exit")
@@ -151,6 +169,7 @@ step("Ctrl+C kills every stage of a pipeline", ctrl_c_kills_whole_pipeline)
 step("foreground job owns the terminal", interactive_program_gets_terminal)
 step("Ctrl+C drops the rest of the line", ctrl_c_stops_the_whole_line)
 step("Ctrl+C aborts a command substitution", ctrl_c_in_substitution)
+step("Ctrl+Z, fg and Ctrl+C work on a whole subshell", subshell_is_one_job)
 step("Ctrl+D exits", ctrl_d_exits)
 
 print("failed:", failures)

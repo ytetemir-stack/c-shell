@@ -27,6 +27,7 @@ t:~/c-shell$ fg %2
 | Pipes | any length: `cat log | grep ERR | sort | uniq -c` |
 | Redirections | `<`, `>`, `>>`, `2>`, also on builtins (`pwd > file`) |
 | Lists | `;`, `&&`, `\|\|` with bash-style short-circuiting |
+| Subshells | `(cd /tmp; ls) \| wc -l`, with their own directory, variables and redirections |
 | Background | `cmd &`, `[n] Done` notifications before the next prompt |
 | Job control | Ctrl+Z, `jobs`, `fg [%n]`, `bg [%n]` |
 | Signals | Ctrl+C kills the foreground job (every stage of a pipeline), never the shell; Ctrl+C at the prompt clears the line |
@@ -37,8 +38,7 @@ t:~/c-shell$ fg %2
 | Builtins | `cd [dir\|-]`, `pwd`, `exit [n]`, `export`, `unset`, `jobs`, `fg`, `bg`, `help` |
 | Modes | interactive REPL, `cshell script.sh`, `cshell -c 'cmd'`, commands on stdin |
 
-Not supported (on purpose, to keep the core readable): subshells `( )`,
-here-docs, `if`/`while`.
+Not supported (on purpose, to keep the core readable): here-docs, `if`/`while`.
 
 ## Build and run
 

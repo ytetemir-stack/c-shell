@@ -46,11 +46,14 @@ typedef enum {
     TOK_GT,        /* >  */
     TOK_GTGT,      /* >> */
     TOK_ERR_GT,    /* 2> */
+    TOK_LPAREN,    /* (  */
+    TOK_RPAREN,    /* )  */
 } token_type;
 
 typedef struct {
     token_type type;
     char *text; /* only for TOK_WORD: the source text, quotes included */
+    size_t start, end; /* position in the source line */
 } token;
 
 typedef struct {
@@ -68,9 +71,23 @@ const char *skip_substitution(const char *p);
 
 /* ---------- parser ---------- */
 
+typedef struct pipeline pipeline;
+
 typedef struct {
+    pipeline *items;
+    size_t len;
+} cmd_list;
+
+typedef enum {
+    CMD_SIMPLE,    /* argv */
+    CMD_SUBSHELL,  /* ( body ) */
+} command_kind;
+
+typedef struct {
+    command_kind kind;
     char **argv;      /* NULL-terminated, unexpanded (see expand.c) */
     size_t argc;
+    cmd_list body;
     char *in_file;    /* <  */
     char *out_file;   /* > or >> */
     bool append;      /* true for >> */
@@ -78,26 +95,23 @@ typedef struct {
 } command;
 
 typedef enum {
-    NEXT_END,  /* last pipeline in the line */
+    NEXT_END,  /* last pipeline in the list */
     NEXT_SEQ,  /* ;  run the next one unconditionally */
     NEXT_AND,  /* && run the next one if this one succeeded */
     NEXT_OR,   /* || run the next one if this one failed */
 } next_op;
 
-typedef struct {
+struct pipeline {
     command *cmds;
     size_t ncmds;
     bool background; /* ended with & */
     next_op next;
     char *text;      /* the source text, for the jobs table */
-} pipeline;
+};
 
-typedef struct {
-    pipeline *items;
-    size_t len;
-} cmd_list;
-
-int parse(const token_list *tl, cmd_list *out);
+/* src is the text the tokens came from. Returns 0 on success, -1 on a syntax
+ * error (message already printed). */
+int parse(const char *src, const token_list *tl, cmd_list *out);
 void cmd_list_free(cmd_list *cl);
 
 /* ---------- expansion ---------- */

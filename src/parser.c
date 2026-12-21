@@ -1,11 +1,16 @@
 /*
- * Parser: token list -> list of pipelines.
+ * Parser: token list -> tree of commands (recursive descent).
  *
  * Grammar (informal):
  *   list      := pipeline ( (';' | '&' | '&&' | '||') pipeline )* [ ';' | '&' ]
  *   pipeline  := command ( '|' command )*
- *   command   := ( WORD | redirect )+
+ *   command   := simple | subshell redirect*
+ *   simple    := ( WORD | redirect )+
+ *   subshell  := '(' list ')'
  *   redirect  := ( '<' | '>' | '>>' | '2>' ) WORD
+ *
+ * Every parse_* function returns 0 on success and -1 on a syntax error. On an
+ * error the partly built node is still valid, so the caller can free it.
  */
 #include "shell.h"
 
@@ -13,30 +18,39 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char *tok_name(token_type t)
+typedef struct {
+    const char *src;
+    const token_list *tl;
+    size_t i;            /* the next token */
+} parser;
+
+static int parse_list(parser *ps, cmd_list *out);
+
+/* ---------- tokens ---------- */
+
+static bool at_end(const parser *ps)
 {
-    switch (t) {
-    case TOK_PIPE:   return "|";
-    case TOK_AND:    return "&&";
-    case TOK_OR:     return "||";
-    case TOK_SEMI:   return ";";
-    case TOK_AMP:    return "&";
-    case TOK_LT:     return "<";
-    case TOK_GT:     return ">";
-    case TOK_GTGT:   return ">>";
-    case TOK_ERR_GT: return "2>";
-    default:         return "word";
-    }
+    return ps->i >= ps->tl->len;
 }
 
-static void syntax_error(const token_list *tl, size_t i)
+static bool at(const parser *ps, token_type type)
 {
-    if (i >= tl->len)
-        fputs("cshell: syntax error near unexpected end of line\n", stderr);
-    else
-        fprintf(stderr, "cshell: syntax error near unexpected token `%s'\n",
-                tok_name(tl->items[i].type));
+    return !at_end(ps) && ps->tl->items[ps->i].type == type;
 }
+
+static int syntax_error(const parser *ps)
+{
+    if (at_end(ps)) {
+        fputs("cshell: syntax error near unexpected end of line\n", stderr);
+    } else {
+        const token *t = &ps->tl->items[ps->i];
+        fprintf(stderr, "cshell: syntax error near unexpected token `%.*s'\n",
+                (int)(t->end - t->start), ps->src + t->start);
+    }
+    return -1;
+}
+
+/* ---------- freeing ---------- */
 
 static void command_free(command *c)
 {
@@ -46,6 +60,7 @@ static void command_free(command *c)
     free(c->in_file);
     free(c->out_file);
     free(c->err_file);
+    cmd_list_free(&c->body);
 }
 
 static void pipeline_free(pipeline *p)
@@ -65,149 +80,133 @@ void cmd_list_free(cmd_list *cl)
     cl->len = 0;
 }
 
-static void argv_push(command *c, char *word)
+/* ---------- grammar ---------- */
+
+static void argv_push(command *c, const char *word)
 {
     c->argv = xrealloc(c->argv, (c->argc + 2) * sizeof(char *));
-    c->argv[c->argc++] = word;
+    c->argv[c->argc++] = xstrdup(word);
     c->argv[c->argc] = NULL;
 }
 
-/* Builds a printable version of the pipeline for `jobs`. */
-static char *pipeline_text(const pipeline *p)
+static bool at_redirect(const parser *ps)
 {
-    size_t cap = 64, len = 0;
-    char *s = xmalloc(cap);
-    s[0] = '\0';
-
-#define APPEND(str) do {                                  \
-        const char *a_ = (str);                           \
-        size_t n_ = strlen(a_);                           \
-        while (len + n_ + 1 > cap) {                      \
-            cap *= 2;                                     \
-            s = xrealloc(s, cap);                         \
-        }                                                 \
-        memcpy(s + len, a_, n_ + 1);                      \
-        len += n_;                                        \
-    } while (0)
-
-    for (size_t i = 0; i < p->ncmds; i++) {
-        const command *c = &p->cmds[i];
-        if (i)
-            APPEND(" | ");
-        for (size_t j = 0; j < c->argc; j++) {
-            if (j)
-                APPEND(" ");
-            APPEND(c->argv[j]);
-        }
-        if (c->in_file)  { APPEND(" < ");  APPEND(c->in_file); }
-        if (c->out_file) { APPEND(c->append ? " >> " : " > "); APPEND(c->out_file); }
-        if (c->err_file) { APPEND(" 2> "); APPEND(c->err_file); }
-    }
-#undef APPEND
-    return s;
+    return at(ps, TOK_LT) || at(ps, TOK_GT) || at(ps, TOK_GTGT) || at(ps, TOK_ERR_GT);
 }
 
-int parse(const token_list *tl, cmd_list *out)
+static int parse_redirect(parser *ps, command *c)
 {
-    size_t i = 0;
-    size_t cap = 0;
+    token_type op = ps->tl->items[ps->i++].type;
+    if (!at(ps, TOK_WORD))
+        return syntax_error(ps);
+
+    char **slot = op == TOK_LT ? &c->in_file : op == TOK_ERR_GT ? &c->err_file : &c->out_file;
+    free(*slot);
+    *slot = xstrdup(ps->tl->items[ps->i++].text);
+    if (slot == &c->out_file)
+        c->append = op == TOK_GTGT;
+    return 0;
+}
+
+static int parse_simple(parser *ps, command *c)
+{
+    while (at(ps, TOK_WORD) || at_redirect(ps)) {
+        if (at(ps, TOK_WORD))
+            argv_push(c, ps->tl->items[ps->i++].text);
+        else if (parse_redirect(ps, c) < 0)
+            return -1;
+    }
+    /* Empty command, e.g. "| ls" or "ls | | wc". */
+    return c->argc ? 0 : syntax_error(ps);
+}
+
+static int parse_command(parser *ps, command *c)
+{
+    if (!at(ps, TOK_LPAREN))
+        return parse_simple(ps, c);
+
+    c->kind = CMD_SUBSHELL;
+    ps->i++;
+    if (parse_list(ps, &c->body) < 0)
+        return -1;
+    if (c->body.len == 0 || !at(ps, TOK_RPAREN))
+        return syntax_error(ps);
+    ps->i++;
+
+    while (at_redirect(ps))
+        if (parse_redirect(ps, c) < 0)
+            return -1;
+    return 0;
+}
+
+static int parse_pipeline(parser *ps, pipeline *pl)
+{
+    size_t first = ps->i;
+
+    for (;;) {
+        pl->cmds = xrealloc(pl->cmds, (pl->ncmds + 1) * sizeof(command));
+        command *c = &pl->cmds[pl->ncmds++];
+        memset(c, 0, sizeof *c);
+        if (parse_command(ps, c) < 0)
+            return -1;
+        if (!at(ps, TOK_PIPE))
+            break;
+        ps->i++;
+    }
+
+    /* The source text of the pipeline, for the jobs table. */
+    size_t from = ps->tl->items[first].start;
+    size_t n = ps->tl->items[ps->i - 1].end - from;
+    pl->text = xmalloc(n + 1);
+    memcpy(pl->text, ps->src + from, n);
+    pl->text[n] = '\0';
+    return 0;
+}
+
+/* Parses pipelines up to the end of input or a ')', which is left for the
+ * caller to check. The list can be empty. */
+static int parse_list(parser *ps, cmd_list *out)
+{
+    while (!at_end(ps) && !at(ps, TOK_RPAREN)) {
+        out->items = xrealloc(out->items, (out->len + 1) * sizeof(pipeline));
+        pipeline *pl = &out->items[out->len++];
+        memset(pl, 0, sizeof *pl);
+        if (parse_pipeline(ps, pl) < 0)
+            return -1;
+
+        if (at(ps, TOK_SEMI)) {
+            pl->next = NEXT_SEQ;
+        } else if (at(ps, TOK_AMP)) {
+            pl->next = NEXT_SEQ;
+            pl->background = true;
+        } else if (at(ps, TOK_AND)) {
+            pl->next = NEXT_AND;
+        } else if (at(ps, TOK_OR)) {
+            pl->next = NEXT_OR;
+        } else {
+            pl->next = NEXT_END;
+            break;
+        }
+        ps->i++;
+
+        /* "a &&" with nothing after is an error; "a ;" and "a &" are fine. */
+        if ((pl->next == NEXT_AND || pl->next == NEXT_OR) &&
+            (at_end(ps) || at(ps, TOK_RPAREN)))
+            return syntax_error(ps);
+    }
+    return 0;
+}
+
+int parse(const char *src, const token_list *tl, cmd_list *out)
+{
+    parser ps = { .src = src, .tl = tl, .i = 0 };
 
     out->items = NULL;
     out->len = 0;
-
-    while (i < tl->len) {
-        pipeline pl = {0};
-        size_t cmd_cap = 0;
-
-        for (;;) {
-            command cmd = {0};
-
-            while (i < tl->len) {
-                token *t = &tl->items[i];
-                if (t->type == TOK_WORD) {
-                    argv_push(&cmd, xstrdup(t->text));
-                    i++;
-                } else if (t->type == TOK_LT || t->type == TOK_GT ||
-                           t->type == TOK_GTGT || t->type == TOK_ERR_GT) {
-                    if (i + 1 >= tl->len || tl->items[i + 1].type != TOK_WORD) {
-                        syntax_error(tl, i + 1);
-                        command_free(&cmd);
-                        pipeline_free(&pl);
-                        goto fail;
-                    }
-                    char *target = xstrdup(tl->items[i + 1].text);
-                    if (t->type == TOK_LT) {
-                        free(cmd.in_file);
-                        cmd.in_file = target;
-                    } else if (t->type == TOK_ERR_GT) {
-                        free(cmd.err_file);
-                        cmd.err_file = target;
-                    } else {
-                        free(cmd.out_file);
-                        cmd.out_file = target;
-                        cmd.append = (t->type == TOK_GTGT);
-                    }
-                    i += 2;
-                } else {
-                    break;
-                }
-            }
-
-            if (cmd.argc == 0) {
-                /* Empty command, e.g. "| ls" or "ls | | wc". */
-                syntax_error(tl, i);
-                command_free(&cmd);
-                pipeline_free(&pl);
-                goto fail;
-            }
-
-            if (pl.ncmds == cmd_cap) {
-                cmd_cap = cmd_cap ? cmd_cap * 2 : 4;
-                pl.cmds = xrealloc(pl.cmds, cmd_cap * sizeof(command));
-            }
-            pl.cmds[pl.ncmds++] = cmd;
-
-            if (i < tl->len && tl->items[i].type == TOK_PIPE) {
-                i++;
-                continue;
-            }
-            break;
-        }
-
-        pl.next = NEXT_END;
-        if (i < tl->len) {
-            switch (tl->items[i].type) {
-            case TOK_SEMI: pl.next = NEXT_SEQ; break;
-            case TOK_AMP:  pl.next = NEXT_SEQ; pl.background = true; break;
-            case TOK_AND:  pl.next = NEXT_AND; break;
-            case TOK_OR:   pl.next = NEXT_OR;  break;
-            default:
-                syntax_error(tl, i);
-                pipeline_free(&pl);
-                goto fail;
-            }
-            i++;
-            /* "a && " or "a ||" with nothing after is an error; "a ;" / "a &" is fine. */
-            if (i >= tl->len && (pl.next == NEXT_AND || pl.next == NEXT_OR)) {
-                syntax_error(tl, i);
-                pipeline_free(&pl);
-                goto fail;
-            }
-            if (i >= tl->len)
-                pl.next = NEXT_END;
-        }
-
-        pl.text = pipeline_text(&pl);
-
-        if (out->len == cap) {
-            cap = cap ? cap * 2 : 4;
-            out->items = xrealloc(out->items, cap * sizeof(pipeline));
-        }
-        out->items[out->len++] = pl;
-    }
-    return 0;
-
-fail:
-    cmd_list_free(out);
-    return -1;
+    int rc = parse_list(&ps, out);
+    if (rc == 0 && !at_end(&ps))
+        rc = syntax_error(&ps); /* e.g. an extra ')' */
+    if (rc < 0)
+        cmd_list_free(out);
+    return rc;
 }

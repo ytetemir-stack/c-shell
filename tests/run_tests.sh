@@ -136,6 +136,27 @@ check "or skip"           ""              0  "true || echo no"
 check "and-or chain"      "c"             0  "false && echo b || echo c"
 check "trailing ;"        "a"             0  "echo a;"
 
+# --- subshells ---
+check "subshell"          $'a\nb'         0  "(echo a; echo b)"
+check "subshell cd"       "/ $TMP"        0  'echo $( (cd /; pwd); pwd )'
+check "subshell export"   "[1]"           0  "export S=1; (export S=2); echo [\$S]"
+check "subshell exit"     "3"             0  "(exit 3); echo \$?"
+check "subshell status"   ""              1  "(true; false)"
+check "subshell and-or"   "ok"            0  "(false) || (true && echo ok)"
+check "subshell pipe in"  "A"             0  "echo a | (tr a-z A-Z)"
+check "subshell pipe out" "2"             0  "(echo a; echo b) | wc -l"
+check "subshell redirect" $'a\nb'         0  "(echo a; echo b) > sub; cat sub"
+check "subshell in"       "x"             0  "echo x > sub; (cat) < sub"
+check "subshell nested"   "deep"          0  "((echo deep))"
+check "subshell bg"       $'fg\nbg'       0  "(sleep 0.2; echo bg) & echo fg; sleep 0.5"
+check "subshell in subst" "a b"           0  'echo $( (echo a; echo b) )'
+check "quoted parens"     "(a)"           0  "echo '(a)'"
+check "empty subshell"    ""              2  "()"
+check "unclosed subshell" ""              2  "(echo a"
+check "extra )"           ""              2  "echo a)"
+check "word after )"      ""              2  "(echo a) b"
+check "( after word"      ""              2  "echo (a)"
+
 # --- background ---
 check "background order"  $'fg\nbg'       0  "sh -c 'sleep 0.3; echo bg' & echo fg; sleep 0.6"
 check "background status" "0"             0  "false & echo \$?"

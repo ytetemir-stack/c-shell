@@ -3,7 +3,7 @@
  *
  * Handles:
  *   - whitespace separation
- *   - operators: | || & && ; < > >> 2>
+ *   - operators: | || & && ; < > >> 2> ( )
  *   - finding where a word ends: quotes '...' "...", backslashes and $(...)
  *     can hide spaces and operators, and they nest: "$(echo "a b")"
  *   - # comments at the start of a word
@@ -17,15 +17,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void push(token_list *tl, token_type type, char *text)
+static void push(token_list *tl, token_type type, size_t start, size_t end)
 {
     if (tl->len == tl->cap) {
         tl->cap = tl->cap ? tl->cap * 2 : 16;
         tl->items = xrealloc(tl->items, tl->cap * sizeof(token));
     }
-    tl->items[tl->len].type = type;
-    tl->items[tl->len].text = text;
-    tl->len++;
+    tl->items[tl->len++] = (token){ .type = type, .start = start, .end = end };
 }
 
 void token_list_free(token_list *tl)
@@ -39,7 +37,8 @@ void token_list_free(token_list *tl)
 
 static bool is_op_char(char c)
 {
-    return c == '|' || c == '&' || c == ';' || c == '<' || c == '>';
+    return c == '|' || c == '&' || c == ';' || c == '<' || c == '>' ||
+           c == '(' || c == ')';
 }
 
 static const char *skip_double_quotes(const char *p);
@@ -109,6 +108,20 @@ static const char *skip_word(const char *p)
     return p;
 }
 
+/* Longer operators first, so that && is not read as two &. */
+static const struct {
+    const char *text;
+    token_type type;
+} OPERATORS[] = {
+    { "2>", TOK_ERR_GT }, /* only reached when the 2 starts a word */
+    { "||", TOK_OR },  { "&&", TOK_AND }, { ">>", TOK_GTGT },
+    { "|",  TOK_PIPE },   { "&",  TOK_AMP },    { ";",  TOK_SEMI },
+    { "<",  TOK_LT },     { ">",  TOK_GT },
+    { "(",  TOK_LPAREN }, { ")",  TOK_RPAREN },
+};
+
+#define NOPERATORS (sizeof OPERATORS / sizeof OPERATORS[0])
+
 int lex(const char *line, token_list *out)
 {
     const char *p = line;
@@ -119,34 +132,26 @@ int lex(const char *line, token_list *out)
         if (*p == '\0' || *p == '#')
             break;
 
-        /* 2> : only when "2" stands alone right before '>' */
-        if (p[0] == '2' && p[1] == '>') {
-            push(out, TOK_ERR_GT, NULL);
-            p += 2;
+        size_t start = (size_t)(p - line);
+        size_t op = 0;
+        while (op < NOPERATORS &&
+               strncmp(p, OPERATORS[op].text, strlen(OPERATORS[op].text)) != 0)
+            op++;
+        if (op < NOPERATORS) {
+            p += strlen(OPERATORS[op].text);
+            push(out, OPERATORS[op].type, start, (size_t)(p - line));
             continue;
         }
 
-        if (is_op_char(*p)) {
-            if (p[0] == '|' && p[1] == '|') { push(out, TOK_OR, NULL);   p += 2; }
-            else if (p[0] == '&' && p[1] == '&') { push(out, TOK_AND, NULL);  p += 2; }
-            else if (p[0] == '>' && p[1] == '>') { push(out, TOK_GTGT, NULL); p += 2; }
-            else if (*p == '|') { push(out, TOK_PIPE, NULL); p++; }
-            else if (*p == '&') { push(out, TOK_AMP, NULL);  p++; }
-            else if (*p == ';') { push(out, TOK_SEMI, NULL); p++; }
-            else if (*p == '<') { push(out, TOK_LT, NULL);   p++; }
-            else                { push(out, TOK_GT, NULL);   p++; }
-            continue;
-        }
-
-        const char *start = p;
         p = skip_word(p);
         if (!p)
             return -1;
-        size_t n = (size_t)(p - start);
-        char *word = xmalloc(n + 1);
-        memcpy(word, start, n);
-        word[n] = '\0';
-        push(out, TOK_WORD, word);
+        size_t end = (size_t)(p - line);
+        push(out, TOK_WORD, start, end);
+        char *word = xmalloc(end - start + 1);
+        memcpy(word, line + start, end - start);
+        word[end - start] = '\0';
+        out->items[out->len - 1].text = word;
     }
     return 0;
 }

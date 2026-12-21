@@ -102,9 +102,23 @@ static int run_builtin_in_shell(const command *c, char **argv, int empty_status)
     return status;
 }
 
-/* Runs one stage in a forked child. argv is NULL if it is not expanded yet. */
-static void exec_child(const command *c, char **argv)
+/* ( list ): the child is already a copy of the shell, so it just runs the
+ * list. Its cd, export and exit cannot affect the parent. */
+static void exec_subshell(command *c)
 {
+    if (apply_redirections(c) < 0)
+        _exit(1);
+    int st = run_list(&c->body);
+    fflush(stdout);
+    _exit(g_should_exit ? g_exit_code : st);
+}
+
+/* Runs one stage in a forked child. argv is NULL if it is not expanded yet. */
+static void exec_child(command *c, char **argv)
+{
+    if (c->kind == CMD_SUBSHELL)
+        exec_subshell(c);
+
     strvec words = {0};
     int empty_status = 0;
     if (!argv) {
@@ -238,7 +252,7 @@ static int run_forked(pipeline *pl, char **argv)
 
 static int run_pipeline(pipeline *pl)
 {
-    if (pl->ncmds > 1 || pl->background)
+    if (pl->ncmds > 1 || pl->background || pl->cmds[0].kind == CMD_SUBSHELL)
         return run_forked(pl, NULL);
 
     /* A single foreground command: only its expanded name tells whether it
@@ -285,7 +299,7 @@ int run_source(const char *src)
     if (lex(src, &tl) < 0) {
         status = 2;
     } else if (tl.len > 0) {
-        if (parse(&tl, &cl) < 0) {
+        if (parse(src, &tl, &cl) < 0) {
             status = 2;
         } else {
             status = run_list(&cl);

@@ -2,7 +2,7 @@
 
 A small POSIX-style shell built from scratch on top of raw system calls
 (`fork`, `execvp`, `waitpid`, `pipe`, `dup2`, `setpgid`, `tcsetpgrp`, `sigaction`).
-No readline, no external libraries: about 2,000 lines of C11.
+No readline, no external libraries: about 2,300 lines of C11.
 
 ```
 t:~/c-shell$ ls src/*.c | wc -l

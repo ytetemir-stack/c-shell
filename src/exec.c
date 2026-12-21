@@ -85,6 +85,11 @@ static void reset_child_signals(void)
     }
     signal(SIGCHLD, SIG_DFL);
     signal(SIGPIPE, SIG_DFL);
+
+    sigset_t sigint; /* blocked by fork_child() */
+    sigemptyset(&sigint);
+    sigaddset(&sigint, SIGINT);
+    sigprocmask(SIG_UNBLOCK, &sigint, NULL);
 }
 
 static int run_if(command *c)
@@ -131,6 +136,28 @@ static int run_compound(command *c)
     case CMD_WHILE: return run_while(c);
     default:        return run_list(&c->body); /* subshell, already forked */
     }
+}
+
+/*
+ * fork() with SIGINT blocked. A new child still has the shell's SIGINT handler:
+ * a Ctrl+C in that moment would only set a flag in the child's own memory and
+ * be lost. The child must call reset_child_signals(), which unblocks it: a
+ * pending Ctrl+C then kills the child as it should.
+ */
+static pid_t fork_child(void)
+{
+    sigset_t block, old;
+    sigemptyset(&block);
+    sigaddset(&block, SIGINT);
+    sigprocmask(SIG_BLOCK, &block, &old);
+
+    pid_t pid = fork();
+    if (pid != 0) {
+        int err = errno;
+        sigprocmask(SIG_SETMASK, &old, NULL);
+        errno = err;
+    }
+    return pid;
 }
 
 /*
@@ -244,7 +271,7 @@ static int run_forked(pipeline *pl, char **argv)
             break;
         }
 
-        pid_t pid = fork();
+        pid_t pid = fork_child();
         if (pid < 0) {
             perror("cshell: fork");
             if (fds[0] >= 0) { close(fds[0]); close(fds[1]); }
@@ -261,7 +288,7 @@ static int run_forked(pipeline *pl, char **argv)
                 if (!pl->background)
                     tcsetpgrp(g_terminal_fd, pgid ? pgid : getpid());
             }
-            reset_child_signals();
+            reset_child_signals(); /* after tcsetpgrp, which needs SIGTTOU ignored */
             /* No job control below this point: whatever the child forks
              * stays in its process group. */
             g_interactive = false;
@@ -395,7 +422,7 @@ int capture_output(const char *src, sbuf *out)
     fflush(stdout);
     fflush(stderr);
 
-    pid_t pid = fork();
+    pid_t pid = fork_child();
     if (pid < 0) {
         perror("cshell: fork");
         close(fds[0]);

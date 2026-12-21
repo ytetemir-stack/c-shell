@@ -143,6 +143,12 @@ Points worth noting:
 - **Ctrl+C has to end a loop, not only its current command.** When a foreground
   job dies of `SIGINT`, or the shell gets the signal itself between two
   commands, the rest of the line is dropped.
+- **`fork` runs with `SIGINT` blocked.** A new child still has the shell's
+  handler, and a Ctrl+C at that moment would vanish into the child's copy of a
+  flag. The child resets its handlers, then unblocks the signal.
+- **Known limitation:** the terminal sends Ctrl+C to the job's group even when
+  the job has just exited and the shell has not called `tcsetpgrp` yet. That
+  signal is lost, so a loop of very short commands may need a second Ctrl+C.
 
 ### Signals and the terminal
 

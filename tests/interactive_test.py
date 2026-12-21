@@ -178,8 +178,15 @@ def ctrl_c_ends_loops():
     for body in ("sleep 0.05", "pwd > /dev/null", "echo $(sleep 0.05) > /dev/null"):
         sh.sendline(f"while true; do {body}; done; echo NOT''REACHED")
         time.sleep(0.4)
-        sh.sendintr()
-        sh.expect(r"\[130\]")
+        # The signal is lost if it comes when the job has just exited and the
+        # shell has not taken the terminal back yet (see README), so a loop of
+        # very short commands can need more than one Ctrl+C.
+        for _ in range(10):
+            sh.sendintr()
+            if sh.expect([r"\[130\]", pexpect.TIMEOUT], timeout=0.5) == 0:
+                break
+        else:
+            raise AssertionError("the loop survived 10 x Ctrl+C")
         assert "NOTREACHED" not in sh.before, sh.before
         sh.expect(PROMPT)
 

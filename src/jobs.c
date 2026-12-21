@@ -17,30 +17,43 @@
 #include <termios.h>
 #include <unistd.h>
 
-#define MAX_JOBS 64
+static job **table;       /* slot i holds job i+1, or NULL */
+static int table_size;
 
-static job *table[MAX_JOBS];
+static void jobs_drop_done(void);
 
-void jobs_init(void)
+static int free_slot(void)
 {
-    memset(table, 0, sizeof table);
-}
-
-static int free_id(void)
-{
-    for (int i = 0; i < MAX_JOBS; i++)
+    for (int i = 0; i < table_size; i++)
         if (!table[i])
             return i;
     return -1;
 }
 
+/* Guarantees a free slot. This is separate from jobs_add because it reaps
+ * children: after the fork it could swallow the new job's own exit status. */
+void jobs_make_room(void)
+{
+    if (free_slot() >= 0)
+        return;
+    jobs_reap();
+    if (g_interactive)
+        jobs_report_done();
+    else
+        jobs_drop_done();
+    if (free_slot() >= 0)
+        return;
+
+    int old = table_size;
+    table_size = old ? old * 2 : 16;
+    table = xrealloc(table, (size_t)table_size * sizeof *table);
+    for (int i = old; i < table_size; i++)
+        table[i] = NULL;
+}
+
 job *jobs_add(pid_t pgid, const pid_t *pids, size_t npids, const char *text)
 {
-    int slot = free_id();
-    if (slot < 0) {
-        fputs("cshell: too many jobs\n", stderr);
-        return NULL;
-    }
+    int slot = free_slot(); /* jobs_make_room was called */
     job *j = xmalloc(sizeof *j);
     j->id = slot + 1;
     j->pgid = pgid;
@@ -58,14 +71,14 @@ job *jobs_add(pid_t pgid, const pid_t *pids, size_t npids, const char *text)
 
 job *jobs_find(int id)
 {
-    if (id < 1 || id > MAX_JOBS)
+    if (id < 1 || id > table_size)
         return NULL;
     return table[id - 1];
 }
 
 job *jobs_last(void)
 {
-    for (int i = MAX_JOBS - 1; i >= 0; i--)
+    for (int i = table_size - 1; i >= 0; i--)
         if (table[i] && table[i]->state != JOB_DONE)
             return table[i];
     return NULL;
@@ -81,6 +94,13 @@ void jobs_remove(job *j)
     free(j);
 }
 
+static void jobs_drop_done(void)
+{
+    for (int i = 0; i < table_size; i++)
+        if (table[i] && table[i]->state == JOB_DONE)
+            jobs_remove(table[i]);
+}
+
 static int status_to_code(int st)
 {
     if (WIFEXITED(st))
@@ -93,7 +113,7 @@ static int status_to_code(int st)
 /* Records a wait() result for pid in whatever job owns it. */
 static job *mark_status(pid_t pid, int st)
 {
-    for (int i = 0; i < MAX_JOBS; i++) {
+    for (int i = 0; i < table_size; i++) {
         job *j = table[i];
         if (!j)
             continue;
@@ -134,7 +154,7 @@ void jobs_reap(void)
 
 void jobs_report_done(void)
 {
-    for (int i = 0; i < MAX_JOBS; i++) {
+    for (int i = 0; i < table_size; i++) {
         job *j = table[i];
         if (j && j->state == JOB_DONE) {
             if (j->status == 0)
@@ -150,7 +170,7 @@ void jobs_report_done(void)
 void jobs_print(void)
 {
     jobs_reap();
-    for (int i = 0; i < MAX_JOBS; i++) {
+    for (int i = 0; i < table_size; i++) {
         job *j = table[i];
         if (!j)
             continue;
@@ -159,10 +179,7 @@ void jobs_print(void)
         printf("[%d]  %-22s  %s\n", j->id, s, j->text);
     }
     fflush(stdout);
-    /* Finished jobs are reported once, by `jobs` itself. */
-    for (int i = 0; i < MAX_JOBS; i++)
-        if (table[i] && table[i]->state == JOB_DONE)
-            jobs_remove(table[i]);
+    jobs_drop_done(); /* finished jobs are reported once, by `jobs` itself */
 }
 
 int jobs_wait_foreground(job *j)
@@ -191,15 +208,16 @@ int jobs_wait_foreground(job *j)
         /* Take the terminal back and restore our own terminal modes. */
         tcsetpgrp(g_terminal_fd, g_shell_pgid);
         tcsetattr(g_terminal_fd, TCSADRAIN, &g_shell_tmodes);
-        if (j->sigint) {
-            putchar('\n');     /* the terminal echoed ^C; move past it */
+        if (j->sigint)
             g_interrupted = 1; /* do not run the rest of the line */
-        }
     }
 
     if (j->state == JOB_STOPPED) {
         printf("\n[%d]  Stopped                 %s\n", id, j->text);
         fflush(stdout);
+        /* A loop would start the next iteration at once: leave all loops. */
+        g_unwind = g_loop_depth;
+        g_continue = false;
         return 128 + SIGTSTP;
     }
 

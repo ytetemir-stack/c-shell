@@ -157,6 +157,68 @@ check "extra )"           ""              2  "echo a)"
 check "word after )"      ""              2  "(echo a) b"
 check "( after word"      ""              2  "echo (a)"
 
+# --- if ---
+check "if true"           "y"             0  "if true; then echo y; fi"
+check "if false"          ""              0  "if false; then echo y; fi"
+check "if else"           "n"             0  "if false; then echo y; else echo n; fi"
+check "if elif"           "2"             0  "if false; then echo 1; elif true; then echo 2; else echo 3; fi"
+check "if elif else"      "3"             0  "if false; then echo 1; elif false; then echo 2; else echo 3; fi"
+check "if status"         ""              4  "if true; then sh -c 'exit 4'; fi"
+check "if none status"    "0"             0  "if false; then echo y; fi; echo \$?"
+check "if cond list"      "y"             0  "if false; true; then echo y; fi"
+check "if cond pipe"      "y"             0  "if echo abc | grep -q b; then echo y; fi"
+check "if test cmd"       "y"             0  '[ 1 -lt 2 ] && if [ -d / ]; then echo y; fi'
+check "if nested"         "in"            0  "if true; then if true; then echo in; fi; fi"
+check "if in shell"       "/"             0  "if true; then cd /; fi; pwd"
+check "if redirect"       $'a\nb'         0  "if true; then echo a; echo b; fi > ifout; cat ifout"
+check "if in pipe"        "A"             0  "if true; then echo a; fi | tr a-z A-Z"
+check "if and-or"         "z"             0  "if false; then true; else false; fi || echo z"
+check "if exit"           ""              6  "if true; then exit 6; fi; echo no"
+check "if as argument"    "if then fi"    0  "echo if then fi"
+check "if quoted"         ""              127 "'if' true"
+
+# --- while ---
+cat > count.sh <<'SCRIPT'
+export N=0
+while [ $N -lt 5 ]; do
+    export N=$(expr $N + 1)
+    if [ $N -eq 2 ]; then
+        continue
+    fi
+    if [ $N -eq 4 ]; then break; fi
+    echo $N
+done
+echo end $N
+SCRIPT
+check "while count"       $'1\n3\nend 4'  0  "$SH count.sh"
+check "while false"       "0"             0  "while false; do echo x; done; echo \$?"
+check "while break"       "x"             0  "while true; do echo x; break; echo y; done"
+check "break 2"           $'a\nz'         0  "while true; do while true; do echo a; break 2; done; echo b; done; echo z"
+check "break too many"    "z"             0  "while true; do break 9; done; echo z"
+check "continue 2"        $'a\nz'         0  "while mkdir c2; do while true; do echo a; continue 2; done; echo b; done; echo z"
+check "break outside"     "z"             0  "break; echo z"
+check "break bad number"  "1"             0  "while true; do break x; echo \$?; break; done"
+check "break in subshell" "z"             0  "while true; do (break; true) && echo z; break; done"
+check "while exit"        ""              5  "while true; do exit 5; done"
+check "while redirect"    "x"             0  "while true; do echo x; break; done > w; cat w"
+check "while stdin"       "2"             0  "printf 'a\nb\n' > w; while true; do wc -l; break; done < w"
+check "fds restored"      "after"         0  "while true; do echo x; break; done > w; echo after"
+check "while in pipe"     "1"             0  "while true; do echo x; break; done | wc -l"
+check "while bg"          $'fg\nbg'       0  "while true; do sleep 0.2; echo bg; break; done & echo fg; sleep 0.5"
+check "while in subst"    "[x]"           0  'echo [$(while true; do echo x; break; done)]'
+check "re-expanded"       $'0\n1'         0  'export I=0; while [ $I -lt 2 ]; do echo $I; export I=$(expr $I + 1); done'
+check "many bg jobs"      "ok"            0  'export I=0; while [ $I -lt 150 ]; do true & export I=$(expr $I + 1); done; sh -c "exit 0" && echo ok'
+
+# --- commands over several lines ---
+check "newline separates" $'a\nb'         0  $'echo a\necho b'
+check "comment line"      $'a\nb'         0  $'echo a # it\'s fine\necho b'
+check "newline in quotes" $'a\nb'         0  $'echo "a\nb"'
+check "newline after &&"  "b"             0  $'true &&\n\necho b'
+check "newline after |"   "A"             0  $'echo a |\ntr a-z A-Z'
+check "joined lines"      "ab c"          0  $'echo a\\\nb \\\n c'
+check "multiline if"      "y"             0  $'if true\nthen\n  # comment\n  echo y\nfi'
+check "multiline subst"   "a b"           0  $'echo $(echo a\necho b)'
+
 # --- background ---
 check "background order"  $'fg\nbg'       0  "sh -c 'sleep 0.3; echo bg' & echo fg; sleep 0.6"
 check "background status" "0"             0  "false & echo \$?"
@@ -178,6 +240,19 @@ check "double pipe sym"   ""              2  "ls | | wc"
 check "dangling &&"       ""              2  "echo a &&"
 check "missing target"    ""              2  "echo a >"
 check "unterminated"      ""              2  "echo 'abc"
+
+check "if without fi"     ""              2  "if true; then echo a"
+check "if without then"   ""              2  "if true; echo a; fi"
+check "empty then"        ""              2  "if true; then fi"
+check "stray fi"          ""              2  "echo a; fi"
+check "stray done"        ""              2  "done"
+check "while no done"     ""              2  "while true; do echo a"
+check "wrong closer"      ""              2  "while true; do echo a; fi"
+check "word after fi"     ""              2  "if true; then echo a; fi b"
+printf 'if true; do\necho dangerous\nfi\n' > broken.sh
+check "error stops script" ""             2  "$SH broken.sh"
+printf 'echo a\nif true; then\n' > unfinished.sh
+check "unfinished script" "a"             2  "$SH unfinished.sh"
 
 # --- script mode ---
 printf 'echo one\ncd /\npwd\nexit 4\necho never\n' > script.sh

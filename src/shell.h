@@ -35,6 +35,16 @@ void sv_free(strvec *v);
 
 /* ---------- lexer ---------- */
 
+/* Result of lexing and parsing. */
+typedef enum {
+    SRC_OK,
+    SRC_ERROR,       /* syntax error, message already printed */
+    SRC_INCOMPLETE,  /* fine so far, but more lines are needed (open quote,
+                        `if` without `fi`, ...); g_missing says what */
+} src_status;
+
+extern const char *g_missing;
+
 typedef enum {
     TOK_WORD,
     TOK_PIPE,      /* |  */
@@ -48,6 +58,7 @@ typedef enum {
     TOK_ERR_GT,    /* 2> */
     TOK_LPAREN,    /* (  */
     TOK_RPAREN,    /* )  */
+    TOK_NEWLINE,
 } token_type;
 
 typedef struct {
@@ -62,11 +73,10 @@ typedef struct {
     size_t cap;
 } token_list;
 
-/* Returns 0 on success, -1 on a syntax error (message already printed). */
-int lex(const char *line, token_list *out);
+src_status lex(const char *line, token_list *out);
 void token_list_free(token_list *tl);
 /* p points just after "$("; returns the text after the matching ')', or NULL
- * if there is none (message already printed). */
+ * if there is none. */
 const char *skip_substitution(const char *p);
 
 /* ---------- parser ---------- */
@@ -81,13 +91,17 @@ typedef struct {
 typedef enum {
     CMD_SIMPLE,    /* argv */
     CMD_SUBSHELL,  /* ( body ) */
+    CMD_IF,        /* if cond; then body; else else_body; fi */
+    CMD_WHILE,     /* while cond; do body; done */
 } command_kind;
 
 typedef struct {
     command_kind kind;
     char **argv;      /* NULL-terminated, unexpanded (see expand.c) */
     size_t argc;
+    cmd_list cond;
     cmd_list body;
+    cmd_list else_body; /* `elif` is an else with another `if` in it */
     char *in_file;    /* <  */
     char *out_file;   /* > or >> */
     bool append;      /* true for >> */
@@ -96,7 +110,7 @@ typedef struct {
 
 typedef enum {
     NEXT_END,  /* last pipeline in the list */
-    NEXT_SEQ,  /* ;  run the next one unconditionally */
+    NEXT_SEQ,  /* ; or newline: run the next one unconditionally */
     NEXT_AND,  /* && run the next one if this one succeeded */
     NEXT_OR,   /* || run the next one if this one failed */
 } next_op;
@@ -109,9 +123,10 @@ struct pipeline {
     char *text;      /* the source text, for the jobs table */
 };
 
-/* src is the text the tokens came from. Returns 0 on success, -1 on a syntax
- * error (message already printed). */
-int parse(const char *src, const token_list *tl, cmd_list *out);
+/* Lexes and parses src. The list is empty unless the result is SRC_OK. */
+src_status parse_source(const char *src, cmd_list *out);
+/* Prints the error for source that ends too early. */
+void report_incomplete(void);
 void cmd_list_free(cmd_list *cl);
 
 /* ---------- expansion ---------- */
@@ -147,7 +162,7 @@ typedef struct {
     char *text;
 } job;
 
-void jobs_init(void);
+void jobs_make_room(void);      /* call before forking for a new job */
 job *jobs_add(pid_t pgid, const pid_t *pids, size_t npids, const char *text);
 job *jobs_find(int id);
 job *jobs_last(void);
@@ -169,8 +184,12 @@ extern struct termios g_shell_tmodes;
  * when the shell owns the terminal, and when a foreground job dies of SIGINT. */
 extern volatile sig_atomic_t g_interrupted;
 
+extern int  g_loop_depth;    /* how many loops are running in this process */
+extern int  g_unwind;        /* how many of them must end now (break, continue) */
+extern bool g_continue;      /* the last of those goes on with its next iteration */
+
 int run_list(cmd_list *cl);
-int run_source(const char *src); /* lex + parse + run; returns the exit status */
+int run_source(const char *src); /* parse_source + run_list; 2 on a syntax error */
 /* Runs src in a child process and appends its stdout to out, without trailing
  * newlines. Returns the exit status of the child. */
 int capture_output(const char *src, sbuf *out);

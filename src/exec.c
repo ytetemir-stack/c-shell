@@ -28,6 +28,15 @@ int   g_terminal_fd = STDIN_FILENO;
 pid_t g_shell_pgid  = 0;
 struct termios g_shell_tmodes;
 volatile sig_atomic_t g_interrupted = 0;
+int   g_loop_depth = 0;
+int   g_unwind     = 0;
+bool  g_continue   = false;
+
+/* True when lists and loops must stop: exit, Ctrl+C, break or continue. */
+static bool stopping(void)
+{
+    return g_should_exit || g_interrupted || g_unwind > 0;
+}
 
 static int open_or_report(const char *path, int flags)
 {
@@ -78,37 +87,101 @@ static void reset_child_signals(void)
     signal(SIGPIPE, SIG_DFL);
 }
 
-/* A builtin alone in the foreground runs inside the shell itself, so that
- * `cd` and `exit` affect the shell. Redirections are applied temporarily.
- * An argv that expanded to nothing only does its redirections and gives
- * `empty_status`: 0 for `$UNSET`, the status of the substitution for `$(cmd)`. */
-static int run_builtin_in_shell(const command *c, char **argv, int empty_status)
+static int run_if(command *c)
 {
-    int saved[3] = { dup(STDIN_FILENO), dup(STDOUT_FILENO), dup(STDERR_FILENO) };
+    int st = run_list(&c->cond);
+    if (stopping())
+        return st;
+    if (st == 0)
+        return run_list(&c->body);
+    return c->else_body.len ? run_list(&c->else_body) : 0;
+}
+
+static int run_while(command *c)
+{
+    int status = 0;
+
+    g_loop_depth++;
+    for (;;) {
+        int st = run_list(&c->cond);
+        if (!stopping()) {
+            if (st != 0)
+                break;
+            st = run_list(&c->body);
+        }
+        status = st;
+
+        if (g_unwind > 0) {
+            g_unwind--;
+            if (g_unwind > 0 || !g_continue)
+                break;
+            g_continue = false;
+        }
+        if (stopping())
+            break;
+    }
+    g_loop_depth--;
+    return status;
+}
+
+static int run_compound(command *c)
+{
+    switch (c->kind) {
+    case CMD_IF:    return run_if(c);
+    case CMD_WHILE: return run_while(c);
+    default:        return run_list(&c->body); /* subshell, already forked */
+    }
+}
+
+/*
+ * Runs a command inside the shell itself: a builtin alone in the foreground, so
+ * that `cd` and `exit` affect the shell, or a foreground `if` / `while`.
+ * Redirections are applied to the shell's own fds and undone afterwards.
+ *
+ * An argv that expanded to nothing only does its redirections and gives
+ * `empty_status`: 0 for `$UNSET`, the status of the substitution for `$(cmd)`.
+ */
+static int run_in_shell(command *c, char **argv, int empty_status)
+{
+    const bool used[3] = { c->in_file, c->out_file, c->err_file };
+    int saved[3];
     int status;
 
     fflush(stdout);
+    for (int i = 0; i < 3; i++)
+        if (used[i]) /* close-on-exec: commands in a loop must not inherit it */
+            saved[i] = fcntl(i, F_DUPFD_CLOEXEC, 10);
+
     if (apply_redirections(c) < 0)
         status = 1;
+    else if (c->kind != CMD_SIMPLE)
+        status = run_compound(c);
     else
         status = argv ? run_builtin(argv) : empty_status;
     fflush(stdout);
     fflush(stderr);
 
     for (int i = 0; i < 3; i++) {
-        dup2(saved[i], i);
-        close(saved[i]);
+        if (!used[i])
+            continue;
+        if (saved[i] < 0) {
+            close(i); /* it was closed before */
+        } else {
+            dup2(saved[i], i);
+            close(saved[i]);
+        }
     }
     return status;
 }
 
-/* ( list ): the child is already a copy of the shell, so it just runs the
- * list. Its cd, export and exit cannot affect the parent. */
-static void exec_subshell(command *c)
+/* Runs ( list ), or an `if` / `while` that is part of a pipeline or in the
+ * background. The child is already a copy of the shell, so it just runs the
+ * lists. Its cd, export and exit cannot affect the parent. */
+static void exec_compound(command *c)
 {
     if (apply_redirections(c) < 0)
         _exit(1);
-    int st = run_list(&c->body);
+    int st = run_compound(c);
     fflush(stdout);
     _exit(g_should_exit ? g_exit_code : st);
 }
@@ -116,8 +189,8 @@ static void exec_subshell(command *c)
 /* Runs one stage in a forked child. argv is NULL if it is not expanded yet. */
 static void exec_child(command *c, char **argv)
 {
-    if (c->kind == CMD_SUBSHELL)
-        exec_subshell(c);
+    if (c->kind != CMD_SIMPLE)
+        exec_compound(c);
 
     strvec words = {0};
     int empty_status = 0;
@@ -152,6 +225,8 @@ static void exec_child(command *c, char **argv)
 static int run_forked(pipeline *pl, char **argv)
 {
     size_t n = pl->ncmds;
+
+    jobs_make_room();
     pid_t *pids = xmalloc(n * sizeof(pid_t));
     pid_t pgid = 0;
     int prev_read = -1;
@@ -190,6 +265,7 @@ static int run_forked(pipeline *pl, char **argv)
             /* No job control below this point: whatever the child forks
              * stays in its process group. */
             g_interactive = false;
+            g_loop_depth = 0; /* `break` cannot reach the parent's loops */
 
             if (prev_read >= 0) {
                 dup2(prev_read, STDIN_FILENO);
@@ -231,13 +307,6 @@ static int run_forked(pipeline *pl, char **argv)
 
     job *j = jobs_add(pgid, pids, n, pl->text);
     free(pids);
-    if (!j) {
-        /* Table full: still wait so we don't leave zombies behind. */
-        int st = 0;
-        while (waitpid(-pgid, &st, 0) > 0 || errno == EINTR)
-            ;
-        return 1;
-    }
 
     if (pl->background) {
         if (g_interactive)
@@ -255,18 +324,20 @@ static int run_pipeline(pipeline *pl)
     if (pl->ncmds > 1 || pl->background || pl->cmds[0].kind == CMD_SUBSHELL)
         return run_forked(pl, NULL);
 
+    command *c = &pl->cmds[0];
+    if (c->kind != CMD_SIMPLE)
+        return run_in_shell(c, NULL, 0);
+
     /* A single foreground command: only its expanded name tells whether it
      * is a builtin, so the shell expands it before deciding to fork. */
-    const command *c = &pl->cmds[0];
     strvec words = {0};
     int empty_status = expand_argv(c, &words);
 
     int status;
-    if (g_interrupted) { /* Ctrl+C during a $(...) */
-        putchar('\n');
+    if (g_interrupted) /* Ctrl+C during a $(...) */
         status = 128 + SIGINT;
-    } else if (words.len == 0 || is_builtin(words.items[0]))
-        status = run_builtin_in_shell(c, words.items, empty_status);
+    else if (words.len == 0 || is_builtin(words.items[0]))
+        status = run_in_shell(c, words.items, empty_status);
     else
         status = run_forked(pl, words.items);
     sv_free(&words);
@@ -277,7 +348,7 @@ int run_list(cmd_list *cl)
 {
     next_op prev = NEXT_SEQ;
 
-    for (size_t i = 0; i < cl->len && !g_should_exit && !g_interrupted; i++) {
+    for (size_t i = 0; i < cl->len && !stopping(); i++) {
         pipeline *pl = &cl->items[i];
 
         bool skip = (prev == NEXT_AND && g_last_status != 0) ||
@@ -292,21 +363,15 @@ int run_list(cmd_list *cl)
 
 int run_source(const char *src)
 {
-    token_list tl = {0};
     cmd_list cl;
-    int status = g_last_status; /* an empty line keeps $? */
+    src_status st = parse_source(src, &cl);
 
-    if (lex(src, &tl) < 0) {
-        status = 2;
-    } else if (tl.len > 0) {
-        if (parse(src, &tl, &cl) < 0) {
-            status = 2;
-        } else {
-            status = run_list(&cl);
-            cmd_list_free(&cl);
-        }
-    }
-    token_list_free(&tl);
+    if (st == SRC_INCOMPLETE)
+        report_incomplete();
+    if (st != SRC_OK)
+        return 2;
+    int status = run_list(&cl); /* an empty list keeps $? */
+    cmd_list_free(&cl);
     return status;
 }
 
@@ -339,6 +404,7 @@ int capture_output(const char *src, sbuf *out)
     }
     if (pid == 0) {
         g_interactive = false;
+        g_loop_depth = 0;
         reset_child_signals();
         close(fds[0]);
         if (fds[1] != STDOUT_FILENO) {

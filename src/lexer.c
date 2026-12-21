@@ -7,15 +7,17 @@
  *   - finding where a word ends: quotes '...' "...", backslashes and $(...)
  *     can hide spaces and operators, and they nest: "$(echo "a b")"
  *   - # comments at the start of a word
+ *   - a backslash at the end of a line joins it with the next one
  *
  * Words are stored as typed. Quotes, variables and wildcards are processed in
  * expand.c right before the command runs.
  */
 #include "shell.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+const char *g_missing = "";
 
 static void push(token_list *tl, token_type type, size_t start, size_t end)
 {
@@ -47,7 +49,7 @@ static const char *skip_single_quotes(const char *p)
 {
     p = strchr(p, '\'');
     if (!p) {
-        fputs("cshell: syntax error: unterminated '\n", stderr);
+        g_missing = "'";
         return NULL;
     }
     return p + 1;
@@ -62,8 +64,12 @@ static const char *skip_unit(const char *p)
         return skip_double_quotes(p + 1);
     if (p[0] == '$' && p[1] == '(')
         return skip_substitution(p + 2);
-    if (*p == '\\' && p[1])
-        return p + 2;
+    if (*p == '\\') {
+        if (p[1])
+            return p + 2;
+        g_missing = "another line";
+        return NULL;
+    }
     return p + 1;
 }
 
@@ -72,7 +78,7 @@ static const char *skip_double_quotes(const char *p)
     while (p && *p && *p != '"')
         p = *p == '\'' ? p + 1 : skip_unit(p); /* ' is ordinary here */
     if (p && !*p) {
-        fputs("cshell: syntax error: unterminated \"\n", stderr);
+        g_missing = "\"";
         return NULL;
     }
     return p ? p + 1 : NULL;
@@ -96,7 +102,7 @@ const char *skip_substitution(const char *p)
         p = skip_unit(p);
     }
     if (p)
-        fputs("cshell: syntax error: unterminated $(\n", stderr);
+        g_missing = ")";
     return NULL;
 }
 
@@ -117,19 +123,21 @@ static const struct {
     { "||", TOK_OR },  { "&&", TOK_AND }, { ">>", TOK_GTGT },
     { "|",  TOK_PIPE },   { "&",  TOK_AMP },    { ";",  TOK_SEMI },
     { "<",  TOK_LT },     { ">",  TOK_GT },
-    { "(",  TOK_LPAREN }, { ")",  TOK_RPAREN },
+    { "(",  TOK_LPAREN }, { ")",  TOK_RPAREN }, { "\n", TOK_NEWLINE },
 };
 
 #define NOPERATORS (sizeof OPERATORS / sizeof OPERATORS[0])
 
-int lex(const char *line, token_list *out)
+src_status lex(const char *line, token_list *out)
 {
     const char *p = line;
 
     for (;;) {
-        while (*p == ' ' || *p == '\t' || *p == '\n')
-            p++;
-        if (*p == '\0' || *p == '#')
+        while (*p == ' ' || *p == '\t' || (p[0] == '\\' && p[1] == '\n'))
+            p += *p == '\\' ? 2 : 1;
+        if (*p == '#')
+            p += strcspn(p, "\n");
+        if (*p == '\0')
             break;
 
         size_t start = (size_t)(p - line);
@@ -145,7 +153,7 @@ int lex(const char *line, token_list *out)
 
         p = skip_word(p);
         if (!p)
-            return -1;
+            return SRC_INCOMPLETE;
         size_t end = (size_t)(p - line);
         push(out, TOK_WORD, start, end);
         char *word = xmalloc(end - start + 1);
@@ -153,5 +161,5 @@ int lex(const char *line, token_list *out)
         word[end - start] = '\0';
         out->items[out->len - 1].text = word;
     }
-    return 0;
+    return SRC_OK;
 }

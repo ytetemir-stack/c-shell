@@ -128,6 +128,8 @@ static const char *expand_double_quotes(expander *x, const char *p)
         if (*p == '\\' && (p[1] == '"' || p[1] == '\\' || p[1] == '$')) {
             put_quoted(x, p[1]);
             p += 2;
+        } else if (p[0] == '\\' && p[1] == '\n') {
+            p += 2; /* joined lines */
         } else if (*p == '$') {
             p = expand_dollar(x, p, true);
         } else {
@@ -155,8 +157,10 @@ static void expand_word(expander *x, const char *p)
             p = expand_double_quotes(x, p + 1);
         } else if (*p == '\\') {
             p++;
+            if (*p && *p != '\n')
+                put_quoted(x, *p);
             if (*p)
-                put_quoted(x, *p++);
+                p++;
         } else if (*p == '$') {
             p = expand_dollar(x, p, false);
         } else {

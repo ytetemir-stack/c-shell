@@ -154,6 +154,58 @@ def subshell_is_one_job():
     sh.expect(PROMPT)
 
 
+def continuation_prompt():
+    sh.sendline("if true")
+    sh.expect("\r\n> ")
+    sh.sendline("then echo multi''line")
+    sh.expect("\r\n> ")
+    sh.sendline("fi")
+    sh.expect("multiline")
+    sh.expect(PROMPT)
+    sh.sendline("echo 'open")
+    sh.expect("\r\n> ")
+    sh.sendintr()                        # drops the unfinished command
+    sh.expect(PROMPT)
+    sh.sendline("")
+    sh.expect(PROMPT)
+    sh.sendline("echo fre''sh")
+    sh.expect("\r\nfresh")
+    sh.expect(PROMPT)
+
+
+def ctrl_c_ends_loops():
+    import time
+    for body in ("sleep 0.05", "pwd > /dev/null", "echo $(sleep 0.05) > /dev/null"):
+        sh.sendline(f"while true; do {body}; done; echo NOT''REACHED")
+        time.sleep(0.4)
+        sh.sendintr()
+        sh.expect(r"\[130\]")
+        assert "NOTREACHED" not in sh.before, sh.before
+        sh.expect(PROMPT)
+
+
+def ctrl_z_leaves_loop():
+    import time
+    sh.sendline("while true; do sleep 0.7; done")
+    time.sleep(0.3)
+    sh.sendcontrol("z")
+    sh.expect(r"\[1\]  Stopped\s+sleep 0\.7")
+    sh.expect(PROMPT)
+    sh.sendline("fg")
+    sh.expect(r"sleep 0\.7\r\n")
+    sh.expect(PROMPT)
+
+
+def loop_with_redirected_stdin():
+    # fd 0 is a file here, but job control still needs the terminal
+    import time
+    sh.sendline("while true; do sleep 30; done < /dev/null")
+    time.sleep(0.3)
+    sh.sendintr()
+    sh.expect(r"\[130\]")
+    sh.expect(PROMPT)
+
+
 def ctrl_d_exits():
     sh.sendeof()
     sh.expect("exit")
@@ -170,6 +222,10 @@ step("foreground job owns the terminal", interactive_program_gets_terminal)
 step("Ctrl+C drops the rest of the line", ctrl_c_stops_the_whole_line)
 step("Ctrl+C aborts a command substitution", ctrl_c_in_substitution)
 step("Ctrl+Z, fg and Ctrl+C work on a whole subshell", subshell_is_one_job)
+step("unfinished commands continue on the next line", continuation_prompt)
+step("Ctrl+C ends a loop", ctrl_c_ends_loops)
+step("Ctrl+Z in a loop stops the job and leaves the loop", ctrl_z_leaves_loop)
+step("job control works in a loop with redirected stdin", loop_with_redirected_stdin)
 step("Ctrl+D exits", ctrl_d_exits)
 
 print("failed:", failures)

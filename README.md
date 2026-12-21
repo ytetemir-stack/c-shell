@@ -2,11 +2,11 @@
 
 A small POSIX-style shell built from scratch on top of raw system calls
 (`fork`, `execvp`, `waitpid`, `pipe`, `dup2`, `setpgid`, `tcsetpgrp`, `sigaction`).
-No readline, no external libraries: about 1,500 lines of C11.
+No readline, no external libraries: about 2,000 lines of C11.
 
 ```
-t:~/c-shell$ ls src | grep -c '\.c'
-8
+t:~/c-shell$ ls src/*.c | wc -l
+9
 t:~/c-shell$ sleep 30
 ^C
 t:~/c-shell [130]$ sleep 100 &
@@ -28,6 +28,9 @@ t:~/c-shell$ fg %2
 | Redirections | `<`, `>`, `>>`, `2>`, also on builtins (`pwd > file`) |
 | Lists | `;`, `&&`, `\|\|` with bash-style short-circuiting |
 | Subshells | `(cd /tmp; ls) \| wc -l`, with their own directory, variables and redirections |
+| Conditions | `if` / `elif` / `else` / `fi` |
+| Loops | `while` / `do` / `done`, `break [n]`, `continue [n]` |
+| Several lines | an open quote, `if`, `while`, `(` or a trailing `&&` continues on the next line (`> ` prompt) |
 | Background | `cmd &`, `[n] Done` notifications before the next prompt |
 | Job control | Ctrl+Z, `jobs`, `fg [%n]`, `bg [%n]` |
 | Signals | Ctrl+C kills the foreground job (every stage of a pipeline), never the shell; Ctrl+C at the prompt clears the line |
@@ -35,17 +38,30 @@ t:~/c-shell$ fg %2
 | Expansion | `$VAR`, `${VAR}`, `$?`, `~`; unquoted values are split into words |
 | Command substitution | `$(cmd)`, nested and inside double quotes: `echo "$(basename "$(pwd)")"` |
 | Globbing | `*`, `?`, `[abc]`, `[a-z]`, `[!abc]`, in any part of a path: `src/*/*.c` |
-| Builtins | `cd [dir\|-]`, `pwd`, `exit [n]`, `export`, `unset`, `jobs`, `fg`, `bg`, `help` |
+| Builtins | `cd [dir\|-]`, `pwd`, `exit [n]`, `export`, `unset`, `jobs`, `fg`, `bg`, `break`, `continue`, `help` |
 | Modes | interactive REPL, `cshell script.sh`, `cshell -c 'cmd'`, commands on stdin |
 
-Not supported (on purpose, to keep the core readable): here-docs, `if`/`while`.
+A script that uses most of this:
+
+```sh
+export N=0
+while [ $N -lt 5 ]; do
+    export N=$(expr $N + 1)
+    if [ $N -eq 2 ]; then continue; fi
+    echo "$N: $(ls src/*.c | head -n $N | tail -n 1)"
+done
+(cd src; wc -l *.[ch]) | tail -n 1
+```
+
+Not supported (on purpose, to keep the core readable): here-docs, `for`, `case`,
+functions, `NAME=value` without `export`, arithmetic `$(( ))`, backquotes, `$IFS`.
 
 ## Build and run
 
 ```sh
 make            # builds ./cshell
 ./cshell
-make test       # 55 non-interactive tests
+make test       # 184 non-interactive tests
 python3 tests/interactive_test.py ./cshell   # signals and job control through a real pty (pip install pexpect)
 make asan       # rebuild with AddressSanitizer + UBSan and run the tests
 ```
@@ -58,17 +74,18 @@ Requires Linux or macOS and a C11 compiler. CI builds with gcc and clang with `-
  input line
      │
      ▼
- lexer.c    "ls -l | wc > out &"  →  WORD WORD PIPE WORD GT WORD AMP
-     │      (quotes removed, literal '$' marked)
+ lexer.c    "ls *.c | wc > out &"  →  WORD WORD PIPE WORD GT WORD AMP
+     │      (words keep their quotes; or: "need more lines")
      ▼
- parser.c   tokens → cmd_list → pipeline[] → command[]
-     │      (argv, <, >, >>, 2>, background flag, ; && || link)
+ parser.c   recursive descent: tokens → tree
+     │      list → pipeline[] → command[]; a subshell, `if` or `while`
+     │      is a command that contains lists
      ▼
- expand.c   $VAR, ${VAR}, $? expanded just before running,
-     │      so `export X=1; echo $X` sees the new value
-     ▼
- exec.c     fork / pipe / dup2 / execvp for every stage
-     │
+ exec.c     walks the tree; fork / pipe / dup2 / execvp for every stage
+     │  ▲
+     │  └── expand.c   just before a command runs: ~, $VAR, $(cmd), splitting,
+     │          │      quote removal
+     │          └────  glob.c   * ? [a-z] matched against directory entries
      ▼
  jobs.c     process groups, waitpid, Stopped / Done bookkeeping
 ```
@@ -117,6 +134,15 @@ Points worth noting:
   shell's own process group: Ctrl+C kills it and also reaches the shell, which
   then drops the whole line. The words of a pipeline are expanded in the child
   that runs the stage, so `echo $(sleep 5) &` does not block the prompt.
+- **Words are expanded each time a command runs**, never in the tree itself, so
+  `$N` in a loop body gets its new value on every iteration.
+- **`if` and `while` run inside the shell**, so `cd` and `export` in a body
+  persist. `( )`, and any stage of a pipeline, runs in a forked copy of the shell
+  with job control switched off: everything it starts stays in one process group
+  and Ctrl+Z / `fg` act on all of it at once.
+- **Ctrl+C has to end a loop, not only its current command.** When a foreground
+  job dies of `SIGINT`, or the shell gets the signal itself between two
+  commands, the rest of the line is dropped.
 
 ### Signals and the terminal
 
@@ -143,14 +169,15 @@ prompt, which also keeps zombies from piling up.
 src/
   shell.h      shared types: tokens, commands, pipelines, jobs
   main.c       REPL, -c and script modes, signal setup, prompt
-  lexer.c      tokenizer: operators, quotes, escapes, ~
-  parser.c     tokens → pipelines, syntax errors
-  expand.c     $VAR / ${VAR} / $? expansion at run time
-  exec.c       fork / pipe / dup2 / execvp, redirections
+  lexer.c      tokenizer: operators, word boundaries, comments
+  parser.c     tokens → command tree, syntax errors
+  expand.c     ~, $VAR, $?, $(cmd), field splitting, quote removal
+  glob.c       wildcard matching and directory walk
+  exec.c       fork / pipe / dup2 / execvp, redirections, if / while, $(cmd)
   jobs.c       job table, waitpid, Stopped / Done reporting
-  builtins.c   cd, pwd, exit, export, unset, jobs, fg, bg, help
-  util.c       checked malloc / realloc / strdup
+  builtins.c   cd, pwd, exit, export, unset, jobs, fg, bg, break, ...
+  util.c       checked malloc, growing strings and arrays
 tests/
-  run_tests.sh          55 cases: output and exit status for each feature
-  interactive_test.py   pty-driven tests for Ctrl+C, Ctrl+Z, fg, bg, &
+  run_tests.sh          184 cases: output and exit status for each feature
+  interactive_test.py   pty-driven tests for Ctrl+C, Ctrl+Z, fg, bg, &, loops
 ```

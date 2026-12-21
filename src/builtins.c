@@ -23,6 +23,8 @@ static int b_unset(char **argv);
 static int b_jobs(char **argv);
 static int b_fg(char **argv);
 static int b_bg(char **argv);
+static int b_break(char **argv);
+static int b_continue(char **argv);
 static int b_help(char **argv);
 
 typedef struct {
@@ -40,6 +42,8 @@ static const builtin BUILTINS[] = {
     { "jobs",   b_jobs,   "jobs                list background and stopped jobs" },
     { "fg",     b_fg,     "fg [%n]             bring a job to the foreground" },
     { "bg",     b_bg,     "bg [%n]             resume a stopped job in the background" },
+    { "break",  b_break,  "break [n]           leave n loops (default: 1)" },
+    { "continue", b_continue, "continue [n]        start the next iteration of the n-th loop" },
     { "help",   b_help,   "help                show this list" },
 };
 
@@ -232,6 +236,38 @@ static int b_bg(char **argv)
     return 0;
 }
 
+/* break and continue only record what to do; run_while() in exec.c does it. */
+static int leave_loops(char **argv, bool is_continue)
+{
+    long n = 1;
+
+    if (argv[1]) {
+        char *end;
+        n = strtol(argv[1], &end, 10);
+        if (*end != '\0' || n < 1) {
+            fprintf(stderr, "cshell: %s: %s: positive number required\n", argv[0], argv[1]);
+            return 1;
+        }
+    }
+    if (g_loop_depth == 0) {
+        fprintf(stderr, "cshell: %s: only meaningful in a loop\n", argv[0]);
+        return 0;
+    }
+    g_unwind = n > g_loop_depth ? g_loop_depth : (int)n;
+    g_continue = is_continue;
+    return 0;
+}
+
+static int b_break(char **argv)
+{
+    return leave_loops(argv, false);
+}
+
+static int b_continue(char **argv)
+{
+    return leave_loops(argv, true);
+}
+
 static int b_help(char **argv)
 {
     (void)argv;
@@ -240,5 +276,6 @@ static int b_help(char **argv)
     for (size_t i = 0; i < NBUILTINS; i++)
         printf("  %s\n", BUILTINS[i].usage);
     puts("\nSyntax: cmd args  |  < > >> 2>  &  ;  &&  ||  ( )  'quotes' \"$VAR\"  $?  $(cmd)  ~  * ? [a-z]");
+    puts("        if ...; then ...; elif ...; else ...; fi  |  while ...; do ...; done");
     return 0;
 }

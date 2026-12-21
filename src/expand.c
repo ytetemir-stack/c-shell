@@ -8,6 +8,7 @@
  *   1. ~ at the start             -> $HOME
  *   2. $NAME, ${NAME}, $?         -> value
  *      $(command)                 -> its output
+ *      $((expression))            -> its value (arith.c)
  *   3. field splitting            unquoted values are split at whitespace
  *   4. quote removal              '...', "...", \x
  *   5. pathname expansion         unquoted * ? [...] (glob.c)
@@ -30,6 +31,15 @@ typedef struct {
     bool split;      /* do field splitting and globbing */
     int status;      /* exit status of the last $(...) */
 } expander;
+
+static bool failed = false;
+
+bool expansion_failed(void)
+{
+    bool was = failed;
+    failed = false;
+    return was;
+}
 
 static void put_quoted(expander *x, char c)
 {
@@ -71,6 +81,41 @@ static void put_value(expander *x, const char *val, bool quoted)
     }
 }
 
+static const char *expand_dollar(expander *x, const char *p, bool quoted);
+
+/* $((text)): expands $ in the text, then evaluates it. */
+static void expand_arith(expander *x, const char *text, size_t n, bool quoted)
+{
+    char *src = xmalloc(n + 1);
+    memcpy(src, text, n);
+    src[n] = '\0';
+
+    expander inner = { .out = NULL, .split = false, .status = x->status };
+    for (const char *p = src; *p; ) {
+        if (*p == '$')
+            p = expand_dollar(&inner, p, true);
+        else if (*p == '"')
+            p++; /* quotes mean nothing here */
+        else
+            put_quoted(&inner, *p++);
+    }
+    x->status = inner.status;
+    sb_puts(&inner.field, "");
+    char *expr = glob_unescape(inner.field.buf);
+
+    long long value;
+    if (arith_eval(expr, &value)) {
+        char num[32];
+        snprintf(num, sizeof num, "%lld", value);
+        put_value(x, num, quoted);
+    } else {
+        failed = true;
+    }
+    free(expr);
+    free(inner.field.buf);
+    free(src);
+}
+
 /* Expands the $... reference at p (pointing at '$'); returns the text after it. */
 static const char *expand_dollar(expander *x, const char *p, bool quoted)
 {
@@ -78,6 +123,14 @@ static const char *expand_dollar(expander *x, const char *p, bool quoted)
         const char *end = skip_substitution(p + 2);
         if (!end) /* cannot happen: the lexer has checked it */
             return p + strlen(p);
+
+        /* $((...)) if the second '(' is closed right before the last ')'.
+         * Otherwise it is a substitution: $((a); (b)). */
+        if (p[2] == '(' && skip_substitution(p + 3) == end - 1) {
+            expand_arith(x, p + 3, (size_t)(end - 2 - (p + 3)), quoted);
+            return end;
+        }
+
         size_t n = (size_t)(end - 1 - (p + 2));
         char *src = xmalloc(n + 1);
         memcpy(src, p + 2, n);

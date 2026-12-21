@@ -50,7 +50,7 @@ static int open_or_report(const char *path, int flags)
 static int redirect(const char *word, int flags, int to)
 {
     char *path = expand_string(word, NULL);
-    int fd = open_or_report(path, flags);
+    int fd = expansion_failed() ? -1 : open_or_report(path, flags);
     free(path);
     if (fd < 0)
         return -1;
@@ -97,12 +97,17 @@ static void reset_child_signals(void)
 }
 
 /* Performs the NAME=value words of a command. Returns the exit status of the
- * last $(...) in the values, `status` if there was none. */
+ * last $(...) in the values, `status` if there was none, -1 if a value could
+ * not be expanded. */
 static int assign(const command *c, bool export, int status)
 {
     for (size_t i = 0; i < c->nassign; i++) {
         size_t n = var_name_len(c->argv[i]);
         char *value = expand_string(c->argv[i] + n + 1, &status);
+        if (expansion_failed()) {
+            free(value);
+            return -1;
+        }
         char *name = xstrdup(c->argv[i]);
         name[n] = '\0';
         if (export)
@@ -128,8 +133,7 @@ static int run_builtin_with_env(const command *c, char **argv)
         saved[i].old = old ? xstrdup(old) : NULL;
         saved[i].exported = getenv(name) != NULL;
     }
-    assign(c, true, 0);
-    int status = run_builtin(argv);
+    int status = assign(c, true, 0) < 0 ? 1 : run_builtin(argv);
 
     for (size_t i = c->nassign; i-- > 0; ) {
         var_unset(saved[i].name);
@@ -237,8 +241,10 @@ static int run_in_shell(command *c, char **argv, int empty_status)
         status = 1;
     else if (c->kind != CMD_SIMPLE)
         status = run_compound(c);
-    else
-        status = argv ? run_builtin_with_env(c, argv) : assign(c, false, empty_status);
+    else if (argv)
+        status = run_builtin_with_env(c, argv);
+    else if ((status = assign(c, false, empty_status)) < 0)
+        status = 1;
     fflush(stdout);
     fflush(stderr);
 
@@ -278,10 +284,14 @@ static void exec_child(command *c, char **argv)
     if (!argv) {
         empty_status = expand_argv(c, &words);
         argv = words.items;
+        if (expansion_failed())
+            _exit(1);
     }
     if (apply_redirections(c) < 0)
         _exit(1);
     empty_status = assign(c, true, empty_status);
+    if (empty_status < 0)
+        _exit(1);
     if (!argv)
         _exit(empty_status);
 
@@ -419,7 +429,9 @@ static int run_pipeline(pipeline *pl)
     int empty_status = expand_argv(c, &words);
 
     int status;
-    if (g_interrupted) /* Ctrl+C during a $(...) */
+    if (expansion_failed())
+        status = 1;
+    else if (g_interrupted) /* Ctrl+C during a $(...) */
         status = 128 + SIGINT;
     else if (words.len == 0 || is_builtin(words.items[0]))
         status = run_in_shell(c, words.items, empty_status);

@@ -133,6 +133,36 @@ check "subst big output"  "108893"        0  'printf %s "$(seq 1 20000)" | wc -c
 check "subst unclosed"    ""              2  'echo $(echo a'
 check "subst dq unclosed" ""              2  'echo "$(echo a"'
 
+# --- arithmetic ---
+check "arith"             "7"             0  'echo $((1 + 2 * 3))'
+check "arith parens"      "9"             0  'echo $(((1 + 2) * 3))'
+check "arith left assoc"  "1 2"           0  'echo $((10 - 5 - 4)) $((100 / 10 / 5))'
+check "arith signs"       "-3 -1 2"       0  'echo $((-7 / 2)) $((-7 % 2)) $((- -2))'
+check "arith compare"     "1 0 1 1 0"     0  'echo $((1 < 2)) $((2 <= 1)) $((3 == 3)) $((3 != 4)) $((!5))'
+check "arith bits"        "8 2 7 6 1 -1"  0  'echo $((1 << 3)) $((8 >> 2)) $((5 | 2)) $((5 ^ 3)) $((5 & 3)) $((~0))'
+check "arith logic"       "1 0 1"         0  'echo $((1 && 2)) $((1 && 0)) $((0 || 3))'
+check "arith ternary"     "a5 b6"         0  'echo a$((1 ? 5 : 6)) b$((0 ? 5 : 6))'
+check "arith bases"       "31 15"         0  'echo $((0x1f)) $((017))'
+check "arith vars"        "12 12"         0  'X=5; echo $((X + 7)) $(($X + 7))'
+check "arith unset is 0"  "1"             0  'echo $((NOPE_UNSET + 1))'
+check "arith assign"      "6 6"           0  'echo $((X = 2 * 3)) $X'
+check "arith op assign"   "12"            0  'X=5; X=$((X += 7)); echo $X'
+check "arith no eval"     "0 1"           0  'X=1; echo $((0 && (X = 9) / 0)) $X'
+check "arith empty"       "0"             0  'echo $(( ))'
+check "arith nested"      "10"            0  'echo $(( $(echo 4) + $((2 * 3)) ))'
+check "arith dq"          "x 3 y"         0  'echo "x $((1+2)) y"'
+check "arith no glob"     "6"             0  'echo $((2*3))'
+check "arith wraps"       "-9223372036854775808" 0 'echo $((9223372036854775807 + 1))'
+check "arith min / -1"    "-9223372036854775808" 0 'M=$((1 << 63)); echo $((M / -1))'
+check "arith div zero"    "1"             0  'echo no $((1 / 0)); echo $?'
+check "arith error"       ""              1  'X=$((1 +))'
+check "arith bad text"    ""              1  'echo $((1 2))'
+check "arith bad prefix"  ""              1  'X=$((1 +)) echo no'
+check "arith bad prefix 2" ""             1  'X=$((1 +)) pwd'
+check "arith bad in pipe" "0"             0  'echo $((1 +)) | wc -c'
+check "subst of subshell" "a b"           0  'echo $((echo a); (echo b))'
+check "arith in loop"     $'0\n1\n2'      0  'I=0; while [ $I -lt 3 ]; do echo $I; I=$((I + 1)); done'
+
 # --- pipes ---
 check "pipe"              "3"             0  "printf 'a\nb\nc\n' | wc -l"
 check "long pipe"         "C"             0  "printf 'a\nb\nc\n' | tail -n 1 | tr a-z A-Z"

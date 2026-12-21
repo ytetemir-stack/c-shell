@@ -148,6 +148,15 @@ int expand_argv(const command *c, strvec *out);
  * malloc'd. If status is not NULL, a $(...) stores its exit status there. */
 char *expand_string(const char *word, int *status);
 
+/* True if an expansion failed since the last call (bad $(( )), message already
+ * printed). The command must not run then. */
+bool expansion_failed(void);
+
+/* ---------- arithmetic ---------- */
+
+/* Evaluates the text of $((expr)). Returns false on an error (printed). */
+bool arith_eval(const char *expr, long long *result);
+
 /* ---------- globbing ---------- */
 
 bool glob_has_magic(const char *pat);           /* has an unescaped * ? or [ */

@@ -19,6 +19,12 @@ t:~/c-shell$ jobs
 t:~/c-shell$ fg %2
 ```
 
+## Demo
+
+[![cshell session: pipes, job control, scripts, test suite](docs/media/cshell-demo.gif)](docs/media/cshell-demo.mp4)
+
+<sub>A real cshell session in a Linux pty, recorded on 23.12.2026 and rendered as a terminal animation. [MP4 version](docs/media/cshell-demo.mp4). Stills: [pipes](docs/media/screen-0.jpg), [jobs](docs/media/screen-1.jpg), [scripts](docs/media/screen-2.jpg), [tests](docs/media/screen-3.jpg).</sub>
+
 ## Features
 
 | Area | What works |
